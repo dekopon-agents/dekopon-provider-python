@@ -1,6 +1,7 @@
 //! Broker-mediated HTTP is available only inside one authorized invocation.
+use dekopon_broker_host::{BrokerHostError, HostCallRejection, PolicyViolation};
 use dekopon_provider_sdk::provider::{Header, Response};
-use dekopon_provider_sdk_testkit::{Harness, HttpScript, Native};
+use dekopon_provider_sdk_testkit::{Harness, HarnessError, HttpScript, Native};
 use dekopon_python_provider::PythonProvider;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -173,12 +174,21 @@ fn host_call_budget_survives_guest_exception_handler() {
     let denied = run.call("python.eval", request_script(&origin,
         "for i in range(3):\n    try: requests.get(base + '/one')\n    except requests.RequestException: pass\nresult = 'caught'"));
     let error = denied.expect_err("host call budget must remain exhausted");
+    let HarnessError::Invocation(failure) = error else {
+        panic!("expected a broker refusal, got {error:?}");
+    };
     assert!(
-        format!("{error:?}")
-            .to_ascii_lowercase()
-            .contains("host-call-limit"),
-        "{error:?}"
+        matches!(
+            failure.error.as_ref(),
+            BrokerHostError::HostCallRejected {
+                reason: HostCallRejection::Http(PolicyViolation::HostCallLimit),
+                ..
+            }
+        ),
+        "{failure:?}"
     );
+    assert_eq!(failure.http_calls.len(), 1);
+    assert_eq!(failure.http_calls[0].method, "GET");
 }
 
 #[test]

@@ -5,7 +5,12 @@ use rustpython_vm::{
 };
 
 use dekopon_provider_sdk::provider::{Header, Http, Request};
-use std::cell::RefCell;
+use serde::{
+    Deserialize, Deserializer,
+    de::{self, MapAccess, SeqAccess, Visitor},
+};
+use serde_json::{Map, Number, Value};
+use std::{cell::RefCell, fmt};
 
 thread_local! {
     // Only an authorized invocation installs its sealed HTTP handle; never an ambient host call.
@@ -32,6 +37,65 @@ pub(crate) fn with_http<R>(http: Http, f: impl FnOnce() -> R) -> R {
 
 const URL_BYTES: usize = 8_192;
 const BODY_BYTES: usize = 131_072;
+
+struct ResponseJson(Value);
+
+impl<'de> Deserialize<'de> for ResponseJson {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct PlainJson;
+        impl<'de> Visitor<'de> for PlainJson {
+            type Value = ResponseJson;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON value")
+            }
+
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(ResponseJson(Value::Null))
+            }
+
+            fn visit_bool<E: de::Error>(self, value: bool) -> Result<Self::Value, E> {
+                Ok(ResponseJson(Value::Bool(value)))
+            }
+
+            fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
+                Ok(ResponseJson(Value::from(value)))
+            }
+
+            fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
+                Ok(ResponseJson(Value::from(value)))
+            }
+
+            fn visit_f64<E: de::Error>(self, value: f64) -> Result<Self::Value, E> {
+                Number::from_f64(value)
+                    .map(|number| ResponseJson(Value::Number(number)))
+                    .ok_or_else(|| E::custom("non-finite JSON number"))
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(ResponseJson(Value::String(value.to_owned())))
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut items = Vec::new();
+                while let Some(ResponseJson(item)) = seq.next_element()? {
+                    items.push(item);
+                }
+                Ok(ResponseJson(Value::Array(items)))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut object = Map::new();
+                while let Some((key, ResponseJson(value))) = map.next_entry()? {
+                    object.insert(key, value);
+                }
+                Ok(ResponseJson(Value::Object(object)))
+            }
+        }
+        // The SDK enables raw_value, but response JSON object keys are always literal.
+        deserializer.deserialize_any(PlainJson)
+    }
+}
 
 #[rustpython_vm::pymodule(name = "dekopon_requests")]
 pub(crate) mod requests_module {
@@ -105,9 +169,7 @@ pub(crate) mod requests_module {
             validate_json_integer_lexemes(&self.body).map_err(|()| {
                 exception(vm, json_error(vm), "JSON exceeds the safe-value limits")
             })?;
-            // serde remains the JSON grammar authority, with its default recursion ceiling.
-            // No synthetic-number/raw-value features or guest decoder hooks are enabled.
-            let value: serde_json::Value = serde_json::from_slice(&self.body)
+            let ResponseJson(value) = serde_json::from_slice(&self.body)
                 .map_err(|_| exception(vm, json_error(vm), "invalid JSON response"))?;
             let value = crate::value::safe_json_to_py(&value, vm);
             crate::value::py_to_safe_json(&value, vm)
