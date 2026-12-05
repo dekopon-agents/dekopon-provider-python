@@ -80,7 +80,7 @@ execution to compare the deployed crates.io JSON GET. It does not test Cedar pol
 
 ## Build
 
-Required versions are Rust 1.98.1, target `wasm32-unknown-unknown`, and wasm-tools 1.259.0. The
+Required versions are Rust 1.98.1, target `wasm32-unknown-unknown`, and wasm-tools 1.264.0. The
 component is generated and ignored; it must never be committed. Build, lint, dependency-policy,
 and component checks all run through the shared
 [`dekopon-agents/provider-workflows`](https://github.com/dekopon-agents/provider-workflows) CI
