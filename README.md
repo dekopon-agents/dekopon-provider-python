@@ -165,14 +165,14 @@ at script end (including on an exception); close invalidates the connection and 
 The adapter checkpoints committed WAL frames on every invocation. Grant `storage` to
 `python.sqlite-eval` with `scope: agent` and `namespace: turso` to share data with
 `turso.exec`. In a deployed python.yaml with provider-level `http`, move that block under
-`python.eval:` before adding `python.sqlite-eval`; capability 0.47.0 refuses HTTP and storage
+`python.eval:` before adding `python.sqlite-eval`; Dekopon refuses HTTP and storage
 constraints on one capability. Spawn is deliberately omitted from `python.sqlite-eval`:
 a child `turso exec` on the same namespace could wait on the parent's storage lock.
 An absent or null namespace instead selects Python-local storage. Existing `python.eval` grants cannot
-invoke SQL, and `python -c` still cannot import `sqlite3`. The shipped Python and Turso
-components use provider SDK 0.33.0; the cross-provider storage test uses published broker-host
-0.47.0 (its typed testkit cannot accept SDK 0.33.0's Provider trait). Deployment must supply
-that newer broker's owner-selected namespace binding; this component supplies no grant.
+invoke SQL, and `python -c` still cannot import `sqlite3`. This tree uses Dekopon SDK, broker-host
+and testkit 0.106.0. The cross-provider storage test still verifies the checksum-pinned Turso
+0.7.0 release artifact. Deployment must supply the broker's owner-selected namespace binding.
+This component supplies no grant.
 
 ## Running it
 

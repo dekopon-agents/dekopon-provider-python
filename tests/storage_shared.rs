@@ -1,21 +1,21 @@
 //! Two real components, one owner-selected agent namespace, distinct invocations.
-use dekopon_broker_host_shared::{
+use dekopon_broker::{
+    Broker, BrokerBuildError, BrokerLimits, ConstraintCatalog, ConstraintSet, IdentityDirectory,
+    InMemoryAuditLog, PolicyEngine, PolicyWorld,
+};
+use dekopon_broker_host::{
     BrokerHostLimits, BrokerHostOptions, BrokerProviderRegistry, CompiledCacheMode, Streams,
     asset::AssetInputs,
 };
-use dekopon_broker_shared::{
-    Broker, BrokerBuildError, BrokerLimits, ConstraintCatalog, ConstraintSet, CredentialStore,
-    IdentityDirectory, InMemoryAuditLog, PolicyEngine, PolicyWorld,
-};
-use dekopon_capability_shared::{
+use dekopon_capability::{
     EffectKind, ExecutionConstraints, ProposedInvocation, StorageAccess, StorageConstraints,
     StorageInterface, StorageScope, broker::AuthorizationGate,
 };
-use dekopon_core_shared::{
-    Actor, AgentId, CapabilityId, ExternalSubject, InvocationId, PrincipalId, ProviderId,
-    RiskLevel, TraceId,
+use dekopon_core::{
+    Actor, AgentId, CapabilityId, InvocationId, PrincipalId, ProviderId, RiskLevel, Subject,
+    TraceId,
 };
-use dekopon_storage_host_shared::{
+use dekopon_storage_host::{
     ContinuityPolicy, StorageGrant, StorageGrantRequest, StorageHost, StorageLimits,
 };
 use serde_json::{Value, json};
@@ -113,14 +113,14 @@ fn grant_in_namespace(
             StorageAccess::ReadWrite,
             StorageScope::Agent,
             "storage-test-agent".parse::<AgentId>().unwrap(),
-            "slack.t0123abc.u99999999"
-                .parse::<ExternalSubject>()
+            "drn:slack:user:t0123abc:u99999999"
+                .parse::<Subject>()
                 .unwrap(),
             "slack",
             "testkit-transport",
             "c0123abc",
             "c0123abc:1712345678.000100",
-            ContinuityPolicy::Stable,
+            ContinuityPolicy::Relaxed,
             b"same-authority".to_vec(),
         )
         .with_shared_namespace(namespace),
@@ -265,7 +265,7 @@ async fn call_in_namespace(
             provider,
             "test-decision".into(),
             "test-broker".parse::<PrincipalId>().unwrap(),
-            "test-policy".into(),
+            "48a7cea3db9b9bf087e58bdff6e7a4260a0227b90ba0fceb97060a3c76e004e1".into(),
             constraints,
         )
         .map_err(|e| format!("authorize: {e}"))?;
@@ -309,7 +309,7 @@ fn storage_set(
         } else {
             RiskLevel::Medium
         },
-        credential: None,
+        egress_profile: None,
         constraints: ExecutionConstraints {
             storage: Some(StorageConstraints {
                 interface,
@@ -338,14 +338,12 @@ fn broker_load(
     Broker::new(
         registry,
         "test-broker".parse().unwrap(),
-        "namespace-policy".to_owned(),
         PolicyEngine::new("", &world).unwrap(),
         ConstraintCatalog::new([
             ("python.sqlite-eval".parse().unwrap(), python),
             ("turso.exec".parse().unwrap(), turso),
         ])
         .unwrap(),
-        CredentialStore::empty(),
         IdentityDirectory::empty(),
         Arc::new(InMemoryAuditLog::new(4).unwrap()),
         BrokerLimits::default(),
