@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.10.3] - 2026-12-06
+
+### Fixed
+
+- Preserve literal object keys when decoding HTTP JSON responses.
+
+### Changed
+
+- Update Dekopon dependencies and Wasmtime, and build releases with wasm-tools 1.264.0.
+
 ## [0.10.2] - 2026-11-20
 
 ### Changed
