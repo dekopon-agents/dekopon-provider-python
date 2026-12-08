@@ -12,6 +12,7 @@
 ### Changed
 
 - Bump serde_json to 1.0.157 to clear RUSTSEC-2026-0649, -0650 and -0659.
+- Use the current shared release-cut workflow and replace yanked chacha20 0.10.1 with 0.10.2.
 
 ## [0.10.3] - 2026-12-06
 
