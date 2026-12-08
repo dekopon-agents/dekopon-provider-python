@@ -201,6 +201,8 @@ result = [math.sqrt(4), collections.deque([1,2]).pop(),
             assert_eq!(built["result"], expected, "{built}");
             let decimal_tuple = eval("import decimal\nt=decimal.Decimal('1.5').as_tuple()\nresult=[t.sign, list(t.digits), t.exponent]");
             assert_eq!(decimal_tuple["result"], json!([0, [1, 5], -1]), "{decimal_tuple}");
+            let re = eval("import re\nresult = [re.split(',', 'a,b,c', 1), re.findall(r'[[\\]]', 'x[y]z')]");
+            assert_eq!(re["result"], json!([["a", "b,c"], ["[", "]"]]), "{re}");
             for (script, kind) in [
                 ("from collections import namedtuple", "ImportError"),
                 ("import collections\ncollections.namedtuple", "AttributeError"),
