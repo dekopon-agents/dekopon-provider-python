@@ -204,3 +204,33 @@ fn repeated_evaluations_on_one_thread_close_guest_introspection_without_poisonin
         .join()
         .unwrap();
 }
+
+#[test]
+fn dict_insertion_order_survives_the_result_and_yaml_boundaries() {
+    std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(|| {
+            let path = component();
+            let run = |script: &str| {
+                let out = Harness::<PythonProvider>::get(&path)
+                    .call("python.eval", json!({ "script": script }))
+                    .expect("component invocation");
+                assert_eq!(out.status, 0, "{}", out.stderr);
+                out.stdout
+            };
+            let stdout = run("result = {'b': 1, 'a': {'z': 0, 'y': 1}}");
+            let text = std::str::from_utf8(&stdout).expect("utf-8 stdout");
+            assert!(
+                text.starts_with(r#"{"ok":true,"stdout":"","stdoutTruncated":false,"result":"#),
+                "{text}"
+            );
+            assert!(text.contains(r#""result":{"b":1,"a":{"z":0,"y":1}}"#), "{text}");
+            let stdout = run(
+                "import yaml\nresult = [list(yaml.safe_load('b: 1\\na: 2')), yaml.safe_dump({'b': 1, 'a': 2}) == yaml.safe_dump({'a': 2, 'b': 1})]",
+            );
+            assert_eq!(answer(&stdout)["result"], json!([["b", "a"], true]));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

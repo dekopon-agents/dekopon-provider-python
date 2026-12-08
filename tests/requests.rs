@@ -267,6 +267,20 @@ fn broker_response_ceiling_and_url_credentials_are_refused() {
 }
 
 #[test]
+fn json_object_keys_keep_document_order() {
+    let run = scripted(200, br#"{"b":1,"a":2}"#.to_vec(), vec![]);
+    let origin = run.origin().expect("broker fixture").to_owned();
+    let output = run
+        .call(
+            "python.eval",
+            request_script(&origin, "result = list(requests.get(base + '/o').json())"),
+        )
+        .expect("component invocation");
+    assert_eq!(output.status, 0, "{}", output.stderr);
+    assert_eq!(result(&output.stdout)["result"], json!(["b", "a"]));
+}
+
+#[test]
 fn invalid_json_and_out_of_range_numbers_keep_facade_errors() {
     for body in [
         b"not JSON".to_vec(),

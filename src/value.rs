@@ -248,8 +248,10 @@ pub(crate) fn safe_json_to_yaml(value: &Value) -> Yaml {
             Yaml::Array(values.iter().map(safe_json_to_yaml).collect::<Vec<_>>())
         }
         Value::Object(values) => {
+            let mut entries = values.iter().collect::<Vec<_>>();
+            entries.sort_unstable_by_key(|(key, _)| key.as_str());
             let mut hash = Hash::new();
-            for (key, value) in values {
+            for (key, value) in entries {
                 hash.insert(Yaml::String(key.clone()), safe_json_to_yaml(value));
             }
             Yaml::Hash(hash)
