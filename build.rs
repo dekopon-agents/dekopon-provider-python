@@ -10,6 +10,28 @@ fn replace(source: &mut String, old: &str, new: &str) {
     *source = source.replacen(old, new, 1);
 }
 
+// `pass` rather than deletion: in re/_parser.py each block is the whole body of an `if`.
+fn drop_warnings(source: &mut String) {
+    assert_eq!(
+        source.matches("import warnings\n").count(),
+        3,
+        "locked stdlib changed: import warnings"
+    );
+    for _ in 0..3 {
+        let import = source.find("import warnings\n").unwrap();
+        let line = source[..import].rfind('\n').unwrap() + 1;
+        let indent = source[line..import].to_owned();
+        assert!(indent.bytes().all(|b| b == b' '), "locked stdlib changed");
+        assert!(
+            source[import..].starts_with(&format!("import warnings\n{indent}warnings.warn(\n")),
+            "locked stdlib changed"
+        );
+        let close = format!("\n{indent})\n");
+        let end = import + source[import..].find(&close).unwrap() + close.len();
+        source.replace_range(line..end, &format!("{indent}pass\n"));
+    }
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/python/time.py");
@@ -72,6 +94,14 @@ fn main() {
         datetime.replace_range(start..end, "");
     }
     fs::write(frozen.join("_pydatetime.py"), datetime).unwrap();
+    // re's deprecation and nested-set warnings import `warnings` at call time, which the guest
+    // guard refuses; drop the warning, keep the result. The rest of `re` stays frozen upstream.
+    fs::create_dir_all(frozen.join("re")).unwrap();
+    for module in ["__init__.py", "_parser.py"] {
+        let mut source = fs::read_to_string(lib.join("re").join(module)).unwrap();
+        drop_warnings(&mut source);
+        fs::write(frozen.join("re").join(module), source).unwrap();
+    }
     fs::copy("src/python/time.py", frozen.join("time.py")).unwrap();
     fs::write(
         out.join("invocation_frozen.rs"),

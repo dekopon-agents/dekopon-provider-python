@@ -321,6 +321,19 @@ mod tests {
     }
 
     #[test]
+    fn re_positional_arguments_and_bracket_classes_match_cpython() {
+        let output = evaluate(
+            r#"import re
+result = [re.sub(r'\s+', ' ', 'a  b  c', 1), list(re.subn('a', 'b', 'aaa', 2)), re.split(',', 'a,b,c', 1), re.sub('A', 'x', 'aA', 0, re.I), re.findall(r'[[\]]', 'x[y]z'), re.sub(r'[a-z--]', '', 'ab-c')]"#,
+        );
+        assert_eq!(
+            output["result"],
+            json!(["a b  c", ["bba", 2], ["a", "b,c"], "xx", ["[", "]"], ""]),
+            "{output}"
+        );
+    }
+
+    #[test]
     fn secrets_system_random_and_urandom_each_read_the_broker() {
         on_python_thread(|| {
             let (tokens, reads) = native(
@@ -596,6 +609,7 @@ result = {
             "import subprocess",
             "import ctypes",
             "import re._parser",
+            "import warnings",
             "import json.decoder",
             "open('/etc/passwd')",
             "input()",
