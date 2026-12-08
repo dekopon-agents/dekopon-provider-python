@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [0.10.4] - 2026-12-08
+
+### Fixed
+
+- Dicts crossing into and out of python keep their insertion order instead of being sorted by key.
+- `re` runs its warning paths without importing `warnings`.
+
+### Changed
+
+- Bump serde_json to 1.0.157 to clear RUSTSEC-2026-0649, -0650 and -0659.
+- Use the current shared release-cut workflow and replace yanked chacha20 0.10.1 with 0.10.2.
+
 ## [0.10.3] - 2026-12-06
 
 ### Fixed
