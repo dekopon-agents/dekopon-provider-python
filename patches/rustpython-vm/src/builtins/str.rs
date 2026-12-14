@@ -590,6 +590,7 @@ impl Py<PyStr> {
 impl PyStr {
     fn __add__(zelf: PyRef<Self>, other: PyObjectRef, vm: &VirtualMachine) -> PyResult {
         if let Some(other) = other.downcast_ref::<Self>() {
+            vm.check_memory(zelf.byte_len() + other.byte_len())?;
             let bytes = zelf.as_wtf8().py_add(other.as_wtf8());
             Ok(unsafe {
                 // SAFETY: `kind` is safely decided
@@ -1167,7 +1168,12 @@ impl PyStr {
                     first.as_wtf8().to_owned()
                 }
             }
-            Err(iter) => zelf.as_wtf8().py_join(iter)?,
+            Err(iter) => {
+                let check = |vm: &VirtualMachine, joined: &mut Wtf8Buf, additional| {
+                    vm.check_growth(joined.len(), joined.capacity(), additional, 1)
+                };
+                zelf.as_wtf8().py_join(iter, check, vm)?
+            }
         };
         Ok(vm.ctx.new_str(joined))
     }
@@ -1601,6 +1607,7 @@ impl AsNumber for PyStr {
                 let Some(b) = b.downcast_ref::<PyStr>() else {
                     return Ok(vm.ctx.not_implemented());
                 };
+                vm.check_memory(a.byte_len() + b.byte_len())?;
                 let bytes = a.as_wtf8().py_add(b.as_wtf8());
                 Ok(unsafe {
                     let kind = a.kind() | b.kind();

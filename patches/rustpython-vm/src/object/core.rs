@@ -15,14 +15,13 @@ use super::{
     ext::{AsObject, PyRefExact, PyResult},
     payload::PyPayload,
 };
-use crate::object::traverse_object::PyObjVTable;
+use crate::object::{refcount::RefCount, traverse_object::PyObjVTable};
 use crate::{
     builtins::{PyDictRef, PyType, PyTypeRef},
     common::{
         atomic::{Ordering, PyAtomic, Radium},
         linked_list::{Link, Pointers},
         lock::PyRwLock,
-        refcount::RefCount,
     },
     vm::VirtualMachine,
 };

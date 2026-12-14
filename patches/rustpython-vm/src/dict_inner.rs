@@ -202,6 +202,18 @@ impl<T> DictInner<T> {
         self.filled = self.used;
     }
 
+    /// Make room for the next `unchecked_push`, which cannot fail.
+    fn reserve_push(&mut self, vm: &VirtualMachine) -> PyResult<()> {
+        // Native code that fills dicts (`json.loads`) runs no bytecode between them.
+        vm.check_reserve()?;
+        vm.try_reserve(&mut self.entries, 1)?;
+        if (self.filled + 1) * 3 > self.indices.len() * 2 {
+            let indices = ((self.used + 1) * 2).next_power_of_two();
+            vm.check_memory(indices * size_of::<IndexEntry>())?;
+        }
+        Ok(())
+    }
+
     fn unchecked_push(
         &mut self,
         index: IndexIndex,
@@ -316,6 +328,7 @@ impl<T: Clone> Dict<T> {
                     // Dict was resized since lookup, retry
                     continue;
                 }
+                inner.reserve_push(vm)?;
                 inner.unchecked_push(index_index, hash, key.to_pyobject(vm), value, entry_index);
                 self.bump_version();
                 break None;
@@ -503,6 +516,7 @@ impl<T: Clone> Dict<T> {
                 if inner.indices.get(index_index) != Some(&entry) {
                     continue;
                 }
+                inner.reserve_push(vm)?;
                 inner.unchecked_push(index_index, hash, key.to_owned(), value, entry);
                 self.bump_version();
                 break None;
@@ -531,6 +545,7 @@ impl<T: Clone> Dict<T> {
             if inner.indices.get(index_index) != Some(&index_entry) {
                 continue;
             }
+            inner.reserve_push(vm)?;
             let value = default
                 .take()
                 .expect("default must only be computed on insertion")();
@@ -572,6 +587,7 @@ impl<T: Clone> Dict<T> {
             if inner.indices.get(index_index) != Some(&index_entry) {
                 continue;
             }
+            inner.reserve_push(vm)?;
             let value = default
                 .take()
                 .expect("default must only be computed on insertion")();

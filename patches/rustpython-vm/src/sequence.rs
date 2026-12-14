@@ -4,7 +4,7 @@ use crate::{
     function::OptionalArg,
     sliceable::SequenceIndexOp,
     types::PyComparisonOp,
-    vm::{MAX_MEMORY_SIZE, VirtualMachine},
+    vm::VirtualMachine,
 };
 use core::ops::{Deref, Range};
 use optional::Optioned;
@@ -100,9 +100,8 @@ where
     fn mul(&self, vm: &VirtualMachine, n: isize) -> PyResult<Vec<T>> {
         let n = vm.check_repeat_or_overflow_error(self.as_ref().len(), n)?;
 
-        if n > 1 && core::mem::size_of_val(self.as_ref()) >= MAX_MEMORY_SIZE / n {
-            return Err(vm.new_memory_error(""));
-        }
+        // `check_repeat_or_overflow_error` bounded the element count, not the bytes.
+        vm.check_memory(size_of_val(self.as_ref()).saturating_mul(n))?;
 
         let mut v = Vec::with_capacity(n * self.as_ref().len());
         for _ in 0..n {
@@ -125,14 +124,12 @@ where
         if n == 0 {
             self.as_vec_mut().clear();
         } else if n != 1 {
-            let mut sample = self.as_vec_mut().clone();
-            if n != 2 {
-                self.as_vec_mut().reserve(sample.len() * (n - 1));
-                for _ in 0..n - 2 {
-                    self.as_vec_mut().extend_from_slice(&sample);
-                }
+            let elements = self.as_vec_mut();
+            let len = elements.len();
+            vm.try_reserve(elements, len * (n - 1))?;
+            for _ in 1..n {
+                elements.extend_from_within(..len);
             }
-            self.as_vec_mut().append(&mut sample);
         }
         Ok(())
     }

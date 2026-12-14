@@ -276,11 +276,15 @@ mod _io {
             Self { cursor }
         }
 
-        fn write(&mut self, data: &[u8]) -> Option<u64> {
+        fn write(&mut self, data: &[u8], vm: &VirtualMachine) -> Option<u64> {
             if data.is_empty() {
                 return Some(0);
             }
             let length = data.len();
+            let end = self.cursor.position().to_usize()?.checked_add(length)?;
+            let buffer = self.cursor.get_mut();
+            vm.try_reserve(buffer, end.saturating_sub(buffer.len()))
+                .ok()?;
             self.cursor.write_all(data).ok()?;
             Some(length as u64)
         }
@@ -4411,8 +4415,8 @@ mod _io {
         fn write(&self, data: PyStrRef, vm: &VirtualMachine) -> PyResult<u64> {
             let bytes = data.as_bytes();
             self.buffer(vm)?
-                .write(bytes)
-                .ok_or_else(|| vm.new_type_error("Error Writing String"))
+                .write(bytes, vm)
+                .ok_or_else(|| vm.out_of_memory())
         }
 
         // return the entire contents of the underlying
@@ -4628,8 +4632,8 @@ mod _io {
         #[pymethod]
         fn write(&self, data: ArgBytesLike, vm: &VirtualMachine) -> PyResult<u64> {
             let mut buffer = self.try_resizable(vm)?;
-            data.with_ref(|b| buffer.write(b))
-                .ok_or_else(|| vm.new_type_error("Error Writing Bytes"))
+            data.with_ref(|b| buffer.write(b, vm))
+                .ok_or_else(|| vm.out_of_memory())
         }
 
         // Retrieves the entire bytes object value from the underlying buffer

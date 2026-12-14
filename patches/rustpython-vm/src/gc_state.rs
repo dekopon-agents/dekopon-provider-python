@@ -470,8 +470,7 @@ impl GcState {
                 continue;
             }
             let referent_ptrs = unsafe { obj.gc_get_referent_ptrs() };
-            referents_map.insert(ptr, referent_ptrs.clone());
-            for child_ptr in referent_ptrs {
+            for &child_ptr in &referent_ptrs {
                 let gc_ptr = GcPtr(child_ptr);
                 if collecting.contains(&gc_ptr)
                     && let Some(refs) = gc_refs.get_mut(&gc_ptr)
@@ -479,6 +478,7 @@ impl GcState {
                     *refs = refs.saturating_sub(1);
                 }
             }
+            referents_map.insert(ptr, referent_ptrs);
         }
 
         // Step 4: Find reachable objects (gc_refs > 0) and traverse from them
@@ -499,8 +499,7 @@ impl GcState {
                 // For objects that were skipped in step 3 (strong_count was 0),
                 // compute them now as a fallback.
                 let referent_ptrs = referents_map
-                    .get(&ptr)
-                    .cloned()
+                    .remove(&ptr)
                     .unwrap_or_else(|| unsafe { obj.gc_get_referent_ptrs() });
                 for child_ptr in referent_ptrs {
                     let gc_ptr = GcPtr(child_ptr);

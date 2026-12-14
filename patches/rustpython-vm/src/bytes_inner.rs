@@ -75,6 +75,7 @@ impl ByteInnerNewOptions {
         } else {
             size as usize
         };
+        vm.check_memory(size)?;
         Ok(vec![0; size].into())
     }
 
@@ -547,7 +548,7 @@ impl PyBytesInner {
 
     pub fn join(&self, iterable: ArgIterable<Self>, vm: &VirtualMachine) -> PyResult<Vec<u8>> {
         let iter = iterable.iter(vm)?;
-        self.elements.py_join(iter)
+        self.elements.py_join(iter, VirtualMachine::try_reserve, vm)
     }
 
     #[inline]
@@ -960,6 +961,7 @@ impl PyBytesInner {
         let buffer = PyBuffer::try_from_borrowed_object(vm, other)?;
         let borrowed = buffer.as_contiguous();
         if let Some(other) = borrowed {
+            vm.check_memory(self.elements.len() + other.len())?;
             let mut v = Vec::with_capacity(self.elements.len() + other.len());
             v.extend_from_slice(&self.elements);
             v.extend_from_slice(&other);

@@ -72,7 +72,12 @@ unsafe impl Traverse for PyList {
         // This is safe because during GC collection, the object is unreachable
         // and no other code should be accessing it.
         if let Some(mut guard) = self.elements.try_write() {
-            out.extend(guard.drain(..));
+            // Hand the buffer over: freeing a list must not need a second one.
+            if out.is_empty() {
+                *out = core::mem::take(&mut *guard);
+            } else {
+                out.append(&mut guard);
+            }
         }
     }
 }
@@ -180,22 +185,34 @@ pub type PyListRef = PyRef<PyList>;
 )]
 impl PyList {
     #[pymethod]
-    pub(crate) fn append(&self, x: PyObjectRef) {
-        self.borrow_vec_mut().push(x);
-    }
-
-    #[pymethod]
-    pub(crate) fn extend(&self, x: PyObjectRef, vm: &VirtualMachine) -> PyResult<()> {
-        let mut new_elements = x.try_to_value(vm)?;
-        self.borrow_vec_mut().append(&mut new_elements);
+    pub(crate) fn append(&self, x: PyObjectRef, vm: &VirtualMachine) -> PyResult<()> {
+        let mut elements = self.borrow_vec_mut();
+        vm.try_reserve(&mut elements, 1)?;
+        elements.push(x);
         Ok(())
     }
 
     #[pymethod]
-    pub(crate) fn insert(&self, position: isize, element: PyObjectRef) {
+    pub(crate) fn extend(&self, x: PyObjectRef, vm: &VirtualMachine) -> PyResult<()> {
+        let mut new_elements: Vec<PyObjectRef> = x.try_to_value(vm)?;
         let mut elements = self.borrow_vec_mut();
+        vm.try_reserve(&mut elements, new_elements.len())?;
+        elements.append(&mut new_elements);
+        Ok(())
+    }
+
+    #[pymethod]
+    pub(crate) fn insert(
+        &self,
+        position: isize,
+        element: PyObjectRef,
+        vm: &VirtualMachine,
+    ) -> PyResult<()> {
+        let mut elements = self.borrow_vec_mut();
+        vm.try_reserve(&mut elements, 1)?;
         let position = elements.saturate_index(position);
         elements.insert(position, element);
+        Ok(())
     }
 
     fn concat(&self, other: &PyObject, vm: &VirtualMachine) -> PyResult<PyRef<Self>> {
@@ -206,8 +223,11 @@ impl PyList {
                 other.class().name()
             ))
         })?;
-        let mut elements = self.borrow_vec().to_vec();
-        elements.extend(other.borrow_vec().iter().cloned());
+        let len = self.borrow_vec().len() + other.borrow_vec().len();
+        vm.check_memory(len * size_of::<PyObjectRef>())?;
+        let mut elements = Vec::with_capacity(len);
+        elements.extend_from_slice(&self.borrow_vec());
+        elements.extend_from_slice(&other.borrow_vec());
         Ok(Self::from(elements).into_ref(&vm.ctx))
     }
 
@@ -221,7 +241,10 @@ impl PyList {
         vm: &VirtualMachine,
     ) -> PyResult<PyObjectRef> {
         let mut seq = extract_cloned(other, Ok, vm)?;
-        zelf.borrow_vec_mut().append(&mut seq);
+        let mut elements = zelf.borrow_vec_mut();
+        vm.try_reserve(&mut elements, seq.len())?;
+        elements.append(&mut seq);
+        drop(elements);
         Ok(zelf.to_owned().into())
     }
 
@@ -429,9 +452,9 @@ where
 {
     use crate::builtins::PyTuple;
     if let Some(tuple) = obj.downcast_ref_if_exact::<PyTuple>(vm) {
-        tuple.iter().map(|x| f(x.clone())).collect()
+        vm.map_slice(tuple.as_slice(), f)
     } else if let Some(list) = obj.downcast_ref_if_exact::<PyList>(vm) {
-        list.borrow_vec().iter().map(|x| f(x.clone())).collect()
+        vm.map_slice(&list.borrow_vec(), f)
     } else {
         let iter = obj.to_owned().get_iter(vm)?;
         let iter = iter.iter::<PyObjectRef>(vm)?;
@@ -440,9 +463,12 @@ where
             .length_opt(vm)
             .transpose()?
             .unwrap_or(0);
+        vm.check_memory(len.saturating_mul(size_of::<R>()))?;
         let mut v = Vec::with_capacity(len);
         for x in iter {
-            v.push(f(x?)?);
+            let x = f(x?)?;
+            vm.try_reserve(&mut v, 1)?;
+            v.push(x);
         }
         v.shrink_to_fit();
         Ok(v)

@@ -304,6 +304,8 @@ pub trait AnyStr {
     fn py_join(
         &self,
         mut iter: impl core::iter::Iterator<Item = PyResult<impl AnyStrWrapper<Self> + TryFromObject>>,
+        reserve: fn(&VirtualMachine, &mut Self::Container, usize) -> PyResult<()>,
+        vm: &VirtualMachine,
     ) -> PyResult<Self::Container> {
         let mut joined = if let Some(elem) = iter.next() {
             elem?.as_ref().unwrap().to_container()
@@ -312,8 +314,10 @@ pub trait AnyStr {
         };
         for elem in iter {
             let elem = elem?;
+            let elem = elem.as_ref().unwrap();
+            reserve(vm, &mut joined, self.bytes_len() + elem.bytes_len())?;
             joined.push_str(self);
-            joined.push_str(elem.as_ref().unwrap());
+            joined.push_str(elem);
         }
         Ok(joined)
     }
