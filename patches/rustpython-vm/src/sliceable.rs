@@ -16,6 +16,13 @@ where
     fn do_delete(&mut self, index: usize);
     /// as CPython, length of range and items could be different, function must act like Vec::splice()
     fn do_set_range(&mut self, range: Range<usize>, items: &[Self::Item]);
+    /// Check the memory `do_set_range` needs.
+    fn check_set_range(
+        &self,
+        vm: &VirtualMachine,
+        range: &Range<usize>,
+        items: &[Self::Item],
+    ) -> PyResult<()>;
     fn do_delete_range(&mut self, range: Range<usize>);
     fn do_set_indexes<I>(&mut self, indexes: I, items: &[Self::Item])
     where
@@ -68,6 +75,7 @@ where
     ) -> PyResult<()> {
         let (range, step, slice_len) = slice.adjust_indices(self.as_ref().len());
         if step == 1 {
+            self.check_set_range(vm, &range, items)?;
             self.do_set_range(range, items);
             Ok(())
         } else if slice_len == items.len() {
@@ -123,7 +131,17 @@ impl<T: Clone> SliceableSequenceMutOp for Vec<T> {
     }
 
     fn do_set_range(&mut self, range: Range<usize>, items: &[Self::Item]) {
-        self.splice(range, items.to_vec());
+        self.splice(range, items.iter().cloned());
+    }
+
+    fn check_set_range(
+        &self,
+        vm: &VirtualMachine,
+        range: &Range<usize>,
+        items: &[Self::Item],
+    ) -> PyResult<()> {
+        let additional = items.len().saturating_sub(range.len());
+        vm.check_growth(self.len(), self.capacity(), additional, size_of::<T>())
     }
 
     fn do_delete_range(&mut self, range: Range<usize>) {
@@ -171,6 +189,8 @@ pub trait SliceableSequenceOp {
     fn do_stepped_slice(&self, range: Range<usize>, step: usize) -> Self::Sliced;
     fn do_stepped_slice_reverse(&self, range: Range<usize>, step: usize) -> Self::Sliced;
     fn empty() -> Self::Sliced;
+    /// The most bytes a slice of `len` items takes.
+    fn sliced_bytes(&self, len: usize) -> usize;
 
     fn len(&self) -> usize;
 
@@ -184,10 +204,11 @@ pub trait SliceableSequenceOp {
 
     fn getitem_by_slice(
         &self,
-        _vm: &VirtualMachine,
+        vm: &VirtualMachine,
         slice: SaturatedSlice,
     ) -> PyResult<Self::Sliced> {
         let (range, step, slice_len) = slice.adjust_indices(self.len());
+        vm.check_memory(self.sliced_bytes(slice_len))?;
         let sliced = if slice_len == 0 {
             Self::empty()
         } else if step == 1 {
@@ -244,6 +265,11 @@ impl<T: Clone> SliceableSequenceOp for [T] {
     #[inline(always)]
     fn empty() -> Self::Sliced {
         Vec::new()
+    }
+
+    #[inline(always)]
+    fn sliced_bytes(&self, len: usize) -> usize {
+        len * size_of::<T>()
     }
 
     #[inline(always)]

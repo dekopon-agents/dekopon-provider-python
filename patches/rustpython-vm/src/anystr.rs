@@ -169,14 +169,14 @@ pub trait AnyStr {
     ) -> PyResult<Vec<PyObjectRef>>
     where
         T: TryFromObject + AnyStrWrapper<Self>,
-        SP: Fn(&Self, &Self, &VirtualMachine) -> Vec<PyObjectRef>,
-        SN: Fn(&Self, &Self, usize, &VirtualMachine) -> Vec<PyObjectRef>,
-        SW: Fn(&Self, isize, &VirtualMachine) -> Vec<PyObjectRef>,
+        SP: Fn(&Self, &Self, &VirtualMachine) -> PyResult<Vec<PyObjectRef>>,
+        SN: Fn(&Self, &Self, usize, &VirtualMachine) -> PyResult<Vec<PyObjectRef>>,
+        SW: Fn(&Self, isize, &VirtualMachine) -> PyResult<Vec<PyObjectRef>>,
     {
         if args.sep.as_ref().is_some_and(|sep| sep.is_empty()) {
             return Err(vm.new_value_error("empty separator"));
         }
-        let splits = if let Some(pattern) = args.sep {
+        if let Some(pattern) = args.sep {
             let Some(pattern) = pattern.as_ref() else {
                 return Ok(vec![full_obj()]);
             };
@@ -187,13 +187,22 @@ pub trait AnyStr {
             }
         } else {
             split_whitespace(self, args.maxsplit, vm)
-        };
-        Ok(splits)
+        }
     }
-    fn py_split_whitespace<F>(&self, maxsplit: isize, convert: F) -> Vec<PyObjectRef>
+    fn py_split_whitespace<F>(
+        &self,
+        maxsplit: isize,
+        convert: F,
+        vm: &VirtualMachine,
+    ) -> PyResult<Vec<PyObjectRef>>
     where
         F: Fn(&Self) -> PyObjectRef;
-    fn py_rsplit_whitespace<F>(&self, maxsplit: isize, convert: F) -> Vec<PyObjectRef>
+    fn py_rsplit_whitespace<F>(
+        &self,
+        maxsplit: isize,
+        convert: F,
+        vm: &VirtualMachine,
+    ) -> PyResult<Vec<PyObjectRef>>
     where
         F: Fn(&Self) -> PyObjectRef;
 
@@ -308,7 +317,10 @@ pub trait AnyStr {
         vm: &VirtualMachine,
     ) -> PyResult<Self::Container> {
         let mut joined = if let Some(elem) = iter.next() {
-            elem?.as_ref().unwrap().to_container()
+            let elem = elem?;
+            let elem = elem.as_ref().unwrap();
+            vm.check_memory(elem.bytes_len())?;
+            elem.to_container()
         } else {
             return Ok(Self::Container::new());
         };
@@ -371,9 +383,14 @@ pub trait AnyStr {
 
     // TODO: remove this function from anystr.
     // See https://github.com/RustPython/RustPython/pull/4709/files#r1141013993
-    fn py_bytes_splitlines<FW, W>(&self, options: SplitLinesArgs, into_wrapper: FW) -> Vec<W>
+    fn py_bytes_splitlines<FW>(
+        &self,
+        options: SplitLinesArgs,
+        into_wrapper: FW,
+        vm: &VirtualMachine,
+    ) -> PyResult<Vec<PyObjectRef>>
     where
-        FW: Fn(&Self) -> W,
+        FW: Fn(&Self) -> PyObjectRef,
     {
         let keep = options.keepends as usize;
         let mut elements = Vec::new();
@@ -390,12 +407,15 @@ pub trait AnyStr {
             };
             let range = last_i..i + end_len;
             last_i = i + i_diff;
-            elements.push(into_wrapper(self.get_bytes(range)));
+            vm.push_object(&mut elements, into_wrapper(self.get_bytes(range)))?;
         }
         if last_i != self.bytes_len() {
-            elements.push(into_wrapper(self.get_bytes(last_i..self.bytes_len())));
+            vm.push_object(
+                &mut elements,
+                into_wrapper(self.get_bytes(last_i..self.bytes_len())),
+            )?;
         }
-        elements
+        Ok(elements)
     }
 
     fn py_zfill(&self, width: isize) -> Vec<u8> {

@@ -12,9 +12,10 @@
 //! claiming a reserve a small script never needs would refuse scripts that fit.
 //!
 //! What stays a trap is one built-in call that runs past the reserve without asking, such as
-//! `json.loads` on a million numbers, `replace`, or a format width in the millions.
+//! `json.loads` on a million numbers, a format width in the millions, or `encode`, `upper`, `repr`
+//! or `replace` on a string of tens of megabytes.
 
-use crate::{PyResult, VirtualMachine};
+use crate::{PyObjectRef, PyResult, VirtualMachine};
 use alloc::alloc::Layout;
 #[cfg(target_arch = "wasm32")]
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -177,6 +178,36 @@ impl VirtualMachine {
         )?;
         elements.reserve(additional);
         Ok(())
+    }
+
+    /// Append one object that native code made, which runs no bytecode between two of them.
+    pub(crate) fn push_object(
+        &self,
+        objects: &mut Vec<PyObjectRef>,
+        object: PyObjectRef,
+    ) -> PyResult<()> {
+        self.check_reserve()?;
+        self.try_reserve(objects, 1)?;
+        objects.push(object);
+        Ok(())
+    }
+
+    /// Collect objects that native code makes.
+    pub(crate) fn collect_objects(
+        &self,
+        made: impl Iterator<Item = PyObjectRef>,
+    ) -> PyResult<Vec<PyObjectRef>> {
+        let mut objects = Vec::new();
+        for object in made {
+            self.push_object(&mut objects, object)?;
+        }
+        Ok(objects)
+    }
+
+    /// Copy a slice into one allocation of the exact size, checked first.
+    pub(crate) fn copy_slice<T: Clone>(&self, slice: &[T]) -> PyResult<Vec<T>> {
+        self.check_memory(size_of_val(slice))?;
+        Ok(slice.to_vec())
     }
 
     #[cold]

@@ -661,9 +661,9 @@ impl PyBytesInner {
             options,
             vm,
             || convert(&self.elements, vm),
-            |v, s, vm| v.split_str(s).map(|v| convert(v, vm)).collect(),
-            |v, s, n, vm| v.splitn_str(n, s).map(|v| convert(v, vm)).collect(),
-            |v, n, vm| v.py_split_whitespace(n, |v| convert(v, vm)),
+            |v, s, vm| vm.collect_objects(v.split_str(s).map(|v| convert(v, vm))),
+            |v, s, n, vm| vm.collect_objects(v.splitn_str(n, s).map(|v| convert(v, vm))),
+            |v, n, vm| v.py_split_whitespace(n, |v| convert(v, vm), vm),
         )?;
         Ok(elements)
     }
@@ -681,9 +681,9 @@ impl PyBytesInner {
             options,
             vm,
             || convert(&self.elements, vm),
-            |v, s, vm| v.rsplit_str(s).map(|v| convert(v, vm)).collect(),
-            |v, s, n, vm| v.rsplitn_str(n, s).map(|v| convert(v, vm)).collect(),
-            |v, n, vm| v.py_rsplit_whitespace(n, |v| convert(v, vm)),
+            |v, s, vm| vm.collect_objects(v.rsplit_str(s).map(|v| convert(v, vm))),
+            |v, s, n, vm| vm.collect_objects(v.rsplitn_str(n, s).map(|v| convert(v, vm))),
+            |v, n, vm| v.py_rsplit_whitespace(n, |v| convert(v, vm), vm),
         )?;
         elements.reverse();
         Ok(elements)
@@ -741,11 +741,16 @@ impl PyBytesInner {
         res
     }
 
-    pub fn splitlines<FW, W>(&self, options: anystr::SplitLinesArgs, into_wrapper: FW) -> Vec<W>
+    pub fn splitlines<FW>(
+        &self,
+        options: anystr::SplitLinesArgs,
+        into_wrapper: FW,
+        vm: &VirtualMachine,
+    ) -> PyResult<Vec<PyObjectRef>>
     where
-        FW: Fn(&[u8]) -> W,
+        FW: Fn(&[u8]) -> PyObjectRef,
     {
-        self.elements.py_bytes_splitlines(options, into_wrapper)
+        self.elements.py_bytes_splitlines(options, into_wrapper, vm)
     }
 
     pub fn zfill(&self, width: isize) -> Vec<u8> {
@@ -1078,7 +1083,12 @@ impl AnyStr for [u8] {
         Self::len(self)
     }
 
-    fn py_split_whitespace<F>(&self, maxsplit: isize, convert: F) -> Vec<PyObjectRef>
+    fn py_split_whitespace<F>(
+        &self,
+        maxsplit: isize,
+        convert: F,
+        vm: &VirtualMachine,
+    ) -> PyResult<Vec<PyObjectRef>>
     where
         F: Fn(&Self) -> PyObjectRef,
     {
@@ -1090,18 +1100,23 @@ impl AnyStr for [u8] {
                 if count == 0 {
                     break;
                 }
-                splits.push(convert(&haystack[..offset]));
+                vm.push_object(&mut splits, convert(&haystack[..offset]))?;
                 count -= 1;
             }
             haystack = &haystack[offset + 1..];
         }
         if !haystack.is_empty() {
-            splits.push(convert(haystack));
+            vm.push_object(&mut splits, convert(haystack))?;
         }
-        splits
+        Ok(splits)
     }
 
-    fn py_rsplit_whitespace<F>(&self, maxsplit: isize, convert: F) -> Vec<PyObjectRef>
+    fn py_rsplit_whitespace<F>(
+        &self,
+        maxsplit: isize,
+        convert: F,
+        vm: &VirtualMachine,
+    ) -> PyResult<Vec<PyObjectRef>>
     where
         F: Fn(&Self) -> PyObjectRef,
     {
@@ -1113,15 +1128,15 @@ impl AnyStr for [u8] {
                 if count == 0 {
                     break;
                 }
-                splits.push(convert(&haystack[offset + 1..]));
+                vm.push_object(&mut splits, convert(&haystack[offset + 1..]))?;
                 count -= 1;
             }
             haystack = &haystack[..offset];
         }
         if !haystack.is_empty() {
-            splits.push(convert(haystack));
+            vm.push_object(&mut splits, convert(haystack))?;
         }
-        splits
+        Ok(splits)
     }
 }
 

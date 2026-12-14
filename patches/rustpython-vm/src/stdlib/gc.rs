@@ -218,12 +218,12 @@ mod gc {
             if stack_frames.contains(&obj_ptr) {
                 continue;
             }
-            let referent_ptrs = unsafe { obj.gc_get_referent_ptrs() };
-            for child_ptr in referent_ptrs {
-                if targets.contains(&(child_ptr.as_ptr() as usize)) {
-                    result.push(obj.clone());
-                    break;
-                }
+            let mut refers = false;
+            obj.gc_visit_referents(&mut |child| {
+                refers |= targets.contains(&(child as *const crate::PyObject as usize));
+            });
+            if refers {
+                result.push(obj.clone());
             }
         }
 

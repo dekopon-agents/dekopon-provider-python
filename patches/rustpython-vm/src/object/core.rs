@@ -1723,20 +1723,9 @@ impl PyObject {
         }
     }
 
-    /// Get raw pointers to referents without incrementing reference counts.
-    /// This is used during GC to avoid reference count manipulation.
-    /// tp_traverse visits objects without incref
-    ///
-    /// # Safety
-    /// The returned pointers are only valid as long as the object is alive
-    /// and its contents haven't been modified.
-    pub unsafe fn gc_get_referent_ptrs(&self) -> Vec<NonNull<PyObject>> {
-        let mut result = Vec::new();
-        // Traverse the entire object including dict and slots
-        self.0.traverse(&mut |child: &PyObject| {
-            result.push(NonNull::from(child));
-        });
-        result
+    /// Dekopon: visit each referent, dict and slots included, without copying them anywhere.
+    pub(crate) fn gc_visit_referents(&self, visit: &mut crate::object::TraverseFn<'_>) {
+        self.0.traverse(visit);
     }
 
     /// Pop edges from this object for cycle breaking.

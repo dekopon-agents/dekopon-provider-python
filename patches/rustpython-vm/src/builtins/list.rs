@@ -264,8 +264,9 @@ impl PyList {
     }
 
     #[pymethod]
-    fn copy(&self, vm: &VirtualMachine) -> PyRef<Self> {
-        Self::from(self.borrow_vec().to_vec()).into_ref(&vm.ctx)
+    fn copy(&self, vm: &VirtualMachine) -> PyResult<PyRef<Self>> {
+        let elements = vm.copy_slice(&self.borrow_vec())?;
+        Ok(Self::from(elements).into_ref(&vm.ctx))
     }
 
     #[allow(clippy::len_without_is_empty)]
@@ -625,25 +626,27 @@ impl Representable for PyList {
             let mut writer = Wtf8Buf::new();
             writer.push_char('[');
 
-            let mut elements = zelf.borrow_vec().to_vec();
+            let mut elements = vm.copy_slice(&zelf.borrow_vec())?;
             let mut size = zelf.__len__();
             let mut first = true;
             let mut i = 0;
             while i < size {
                 if elements.len() != size {
                     // `repr` mutated the list. refetch it.
-                    elements = zelf.borrow_vec().to_vec();
+                    elements = vm.copy_slice(&zelf.borrow_vec())?;
                 }
 
                 let item = &elements[i];
 
+                let item = item.repr(vm)?;
+                vm.check_growth(writer.len(), writer.capacity(), item.byte_len() + 2, 1)?;
                 if first {
                     first = false;
                 } else {
                     writer.push_str(", ");
                 }
 
-                writer.push_wtf8(item.repr(vm)?.as_wtf8());
+                writer.push_wtf8(item.as_wtf8());
 
                 size = zelf.__len__(); // Refetch list size as `repr` may mutate the list.
                 i += 1;
@@ -680,10 +683,8 @@ fn do_sort(
     };
 
     if let Some(ref key_func) = key_func {
-        let mut items = values
-            .iter()
-            .map(|x| Ok((x.clone(), key_func.call((x.clone(),), vm)?)))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut items =
+            vm.map_slice(values, |x| Ok((x.clone(), key_func.call((x,), vm)?)))?;
         timsort::try_sort_by_gt(&mut items, |a, b| cmp(&a.1, &b.1))?;
         *values = items.into_iter().map(|(val, _)| val).collect();
     } else {

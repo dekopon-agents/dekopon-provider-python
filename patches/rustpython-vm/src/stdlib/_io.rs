@@ -276,22 +276,25 @@ mod _io {
             Self { cursor }
         }
 
-        fn write(&mut self, data: &[u8], vm: &VirtualMachine) -> Option<u64> {
+        fn write(&mut self, data: &[u8], vm: &VirtualMachine) -> PyResult<u64> {
             if data.is_empty() {
-                return Some(0);
+                return Ok(0);
             }
             let length = data.len();
-            let end = self.cursor.position().to_usize()?.checked_add(length)?;
+            let end = usize::try_from(self.cursor.position())
+                .unwrap_or(usize::MAX)
+                .saturating_add(length);
             let buffer = self.cursor.get_mut();
-            vm.try_reserve(buffer, end.saturating_sub(buffer.len()))
-                .ok()?;
-            self.cursor.write_all(data).ok()?;
-            Some(length as u64)
+            vm.try_reserve(buffer, end.saturating_sub(buffer.len()))?;
+            self.cursor
+                .write_all(data)
+                .map_err(|error| os_err(vm, error))?;
+            Ok(length as u64)
         }
 
         //return the entire contents of the underlying
-        fn getvalue(&self) -> Vec<u8> {
-            self.cursor.clone().into_inner()
+        fn getvalue(&self, vm: &VirtualMachine) -> PyResult<Vec<u8>> {
+            vm.copy_slice(self.cursor.get_ref())
         }
 
         //skip to the jth position
@@ -4363,11 +4366,12 @@ mod _io {
         fn init(
             zelf: PyRef<Self>,
             Self::Args { object, newline }: Self::Args,
-            _vm: &VirtualMachine,
+            vm: &VirtualMachine,
         ) -> PyResult<()> {
-            let raw_bytes = object
-                .flatten()
-                .map_or_else(Vec::new, |v| v.as_bytes().to_vec());
+            let raw_bytes = match object.flatten() {
+                Some(text) => vm.copy_slice(text.as_bytes())?,
+                None => Vec::new(),
+            };
             *zelf.buffer.write() = BufferedIO::new(Cursor::new(raw_bytes));
             Ok(())
         }
@@ -4414,15 +4418,13 @@ mod _io {
         #[pymethod]
         fn write(&self, data: PyStrRef, vm: &VirtualMachine) -> PyResult<u64> {
             let bytes = data.as_bytes();
-            self.buffer(vm)?
-                .write(bytes, vm)
-                .ok_or_else(|| vm.out_of_memory())
+            self.buffer(vm)?.write(bytes, vm)
         }
 
         // return the entire contents of the underlying
         #[pymethod]
         fn getvalue(&self, vm: &VirtualMachine) -> PyResult<Wtf8Buf> {
-            let bytes = self.buffer(vm)?.getvalue();
+            let bytes = self.buffer(vm)?.getvalue(vm)?;
             Wtf8Buf::from_bytes(bytes).map_err(|_| vm.new_value_error("Error Retrieving Value"))
         }
 
@@ -4479,7 +4481,7 @@ mod _io {
         #[pymethod]
         fn __getstate__(zelf: PyRef<Self>, vm: &VirtualMachine) -> PyResult<PyTupleRef> {
             let buffer = zelf.buffer(vm)?;
-            let content = Wtf8Buf::from_bytes(buffer.getvalue())
+            let content = Wtf8Buf::from_bytes(buffer.getvalue(vm)?)
                 .map_err(|_| vm.new_value_error("Error Retrieving Value"))?;
             let pos = buffer.tell();
             drop(buffer);
@@ -4581,10 +4583,10 @@ mod _io {
                 );
             }
 
-            let raw_bytes = args
-                .initial_bytes
-                .flatten()
-                .map_or_else(Vec::new, |input| input.borrow_buf().to_vec());
+            let raw_bytes = match args.initial_bytes.flatten() {
+                Some(input) => vm.copy_slice(&input.borrow_buf())?,
+                None => Vec::new(),
+            };
             *zelf.buffer.write() = BufferedIO::new(Cursor::new(raw_bytes));
             Ok(())
         }
@@ -4633,13 +4635,12 @@ mod _io {
         fn write(&self, data: ArgBytesLike, vm: &VirtualMachine) -> PyResult<u64> {
             let mut buffer = self.try_resizable(vm)?;
             data.with_ref(|b| buffer.write(b, vm))
-                .ok_or_else(|| vm.out_of_memory())
         }
 
         // Retrieves the entire bytes object value from the underlying buffer
         #[pymethod]
         fn getvalue(&self, vm: &VirtualMachine) -> PyResult<PyBytesRef> {
-            let bytes = self.buffer(vm)?.getvalue();
+            let bytes = self.buffer(vm)?.getvalue(vm)?;
             Ok(vm.ctx.new_bytes(bytes))
         }
 
@@ -4727,7 +4728,7 @@ mod _io {
         #[pymethod]
         fn __getstate__(zelf: PyRef<Self>, vm: &VirtualMachine) -> PyResult<PyTupleRef> {
             let buffer = zelf.buffer(vm)?;
-            let content = buffer.getvalue();
+            let content = buffer.getvalue(vm)?;
             let pos = buffer.tell();
             drop(buffer);
 
@@ -5298,7 +5299,8 @@ mod _io {
                 cursor: Cursor::new(data.clone()),
             };
 
-            assert_eq!(buffered.getvalue(), data);
+            crate::Interpreter::without_stdlib(Default::default())
+                .enter(|vm| assert_eq!(buffered.getvalue(vm).unwrap(), data));
         }
     }
 

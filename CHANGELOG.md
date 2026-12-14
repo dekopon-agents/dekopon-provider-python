@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Scripts can hold long lists. More than about 18,000 live strings, or 32,767 references to any one object, aborted the interpreter.
+- A script that runs out of memory gets a `MemoryError` it can catch instead of a host trap, except in a few built-in calls on very large values.
+
 ## [0.10.4] - 2026-12-08
 
 ### Fixed

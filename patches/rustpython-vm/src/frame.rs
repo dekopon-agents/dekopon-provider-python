@@ -2128,10 +2128,12 @@ impl ExecutingFrame<'_> {
             }
             */
             Instruction::BuildString { count: size } => {
-                let s: Wtf8Buf = self
-                    .pop_multiple(size.get(arg) as usize)
-                    .map(|pyobj| pyobj.downcast::<PyStr>().unwrap())
-                    .collect();
+                let mut s = Wtf8Buf::new();
+                for part in self.pop_multiple(size.get(arg) as usize) {
+                    let part = part.downcast::<PyStr>().unwrap();
+                    vm.check_growth(s.len(), s.capacity(), part.byte_len(), 1)?;
+                    s.push_wtf8(part.as_wtf8());
+                }
                 self.push_value(vm.ctx.new_str(s).into());
                 Ok(None)
             }

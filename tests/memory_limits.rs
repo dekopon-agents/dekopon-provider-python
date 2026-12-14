@@ -125,6 +125,35 @@ fn running_out_of_memory_is_a_readable_python_error() {
         "b','.join([b'x' * 1000000] * 100)",
         "import io\ns = io.BytesIO()\nwhile True: s.write(b'x' * 100000)",
         "import json\njson.loads('[' + ','.join(['{\"a\":[1,2,3]}'] * 200000) + ']')",
+        // One native copy of something large.
+        "a = [0] * 6000000\na.copy()",
+        "a = [0] * 6000000\na[:]",
+        "a = [0] * 6000000\na[::-1]",
+        "a = (0,) * 6000000\na[1:]",
+        "a = [0] * 6000000\nstr(a)",
+        "a = [0] * 6000000\na.sort(key=str)",
+        "a = [0] * 3000000\nwhile True: a[len(a):] = a",
+        "''.join(['x' * 24000000, 'y'])",
+        "b''.join([b'x' * 24000000, b'y'])",
+        "a = 'x' * 24000000\na[1:]",
+        "a = 'x' * 24000000\nf'{a}!'",
+        "import io\na = io.StringIO()\nfor i in range(15): a.write('x' * 1000000)\nb = a.getvalue()\na.getvalue()",
+        "import io\na = 'x' * 24000000\nio.StringIO(a)",
+        "import io\na = b'x' * 24000000\nio.BytesIO(a)",
+        "a = bytearray()\nwhile True: a.extend(b'x' * 1000000)",
+        "a = bytearray()\nwhile True: a += b'x' * 1000000",
+        "a = bytearray()\nwhile True: a[len(a):] = b'x' * 1000000",
+        "a = bytearray()\na.resize(100000000)",
+        "a = bytearray(24000000)\na.copy()",
+        "a = bytearray(24000000)\nbytes(a)",
+        // One native call that makes many small objects.
+        "('ab ' * 1000000).split()",
+        "('ab,' * 1000000).split(',')",
+        "('ab,' * 1000000).rsplit(',')",
+        "('éa ' * 1000000).split()",
+        "('ab\\n' * 1000000).splitlines()",
+        "(b'ab ' * 1000000).split()",
+        "(b'ab\\n' * 1000000).splitlines()",
     ] {
         let body = eval(&format!("print('before')\n{script}"));
         assert_eq!(body["ok"], false, "{script}: {body}");
@@ -135,6 +164,82 @@ fn running_out_of_memory_is_a_readable_python_error() {
             "{script}"
         );
     }
+}
+
+#[test]
+fn collecting_garbage_needs_no_memory_for_what_lists_hold() {
+    // Each script starts a collection while its lists hold over 4 million items, about 16 MiB.
+    for (script, stdout) in [
+        ("print(len([[0] * 8193 for _ in range(500)]))", "500\n"),
+        ("print(len([[0] * 10000 for _ in range(500)]))", "500\n"),
+        ("print(len([[0] * 2501 for _ in range(2501)]))", "2501\n"),
+        ("print(len([(0,) * 2501 for _ in range(2501)]))", "2501\n"),
+    ] {
+        let body = eval(script);
+        assert_eq!(body["ok"], true, "{script}: {body}");
+        assert_eq!(body["stdout"], stdout, "{script}");
+    }
+    for slots in [4_500_000, 9_000_000] {
+        let body = eval(&format!(
+            "a = [0] * {slots}\nb = []\nwhile True: b.append([bytearray(300)])"
+        ));
+        assert_eq!(body["error"]["type"], "MemoryError", "{slots}: {body}");
+    }
+}
+
+#[test]
+fn an_oversized_result_is_refused_before_it_is_copied() {
+    for script in [
+        "result = 'x' * 25000000",
+        "result = ['x' * 60000] * 1000",
+        "result = {'x' * 25000000: 1}",
+    ] {
+        let body = eval(script);
+        assert_eq!(body["error"]["kind"], "result", "{script}: {body}");
+        assert_eq!(
+            body["error"]["message"], "encoded value exceeds 131072 bytes",
+            "{script}"
+        );
+    }
+}
+
+#[test]
+fn large_values_that_fit_can_be_changed_in_place_and_sliced() {
+    // None of these may be refused for memory it does not need.
+    let body = eval(
+        "a = [0] * 4000000\na[:] = a\na[0:2] = [1, 2]\nb = 'x' * 10000000\nresult = [len(a), a[:3], len(b[1:]), len(a[::2])]",
+    );
+    assert_eq!(
+        body["result"],
+        json!([4_000_000, [1, 2, 0], 9_999_999, 2_000_000]),
+        "{body}"
+    );
+}
+
+#[test]
+fn splits_slices_and_bytearrays_keep_their_elements() {
+    let body = eval(
+        "a = bytearray(b'ab')\na += b'cd'\na.extend(b'ef')\na.append(103)\na.insert(0, 48)\na[1:3] = b'xyz'\na.resize(9)\nb = [1, 2, 3, 4]\nb[1:3] = [9]\nb[1:1] = b\nc = ' a b  c '\nresult = [a.decode(), bytes(a.copy())[::-2].decode(), b, b.copy()[::-1], str([1, 'x']), c.split(), c.rsplit(None, 1), c.split(' ', 2), 'é,è'.split(','), 'a\\r\\nb\\n'.splitlines(True), [x.decode() for x in b'a b\\nc'.split()], [x.decode() for x in b'a\\nb'.splitlines()], f'{1}-{c}']",
+    );
+    assert_eq!(
+        body["result"],
+        json!([
+            "0xyzcdefg",
+            "gecy0",
+            [1, 1, 9, 4, 9, 4],
+            [4, 9, 4, 9, 1, 1],
+            "[1, 'x']",
+            ["a", "b", "c"],
+            [" a b", "c"],
+            ["", "a", "b  c "],
+            ["é", "è"],
+            ["a\r\n", "b\n"],
+            ["a", "b", "c"],
+            ["a", "b"],
+            "1- a b  c "
+        ]),
+        "{body}"
+    );
 }
 
 #[test]
