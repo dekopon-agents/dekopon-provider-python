@@ -1539,6 +1539,7 @@ impl ExecutingFrame<'_> {
                         break Err(exception);
                     }
                 }
+                arg_state.reset();
                 continue;
             }
             let lasti_before = self.lasti();
@@ -2050,11 +2051,12 @@ impl ExecutingFrame<'_> {
                 let instr_idx = self.lasti() as usize - 1;
                 let cache_base = instr_idx + 1;
                 let target_local = self.binary_op_inplace_unicode_target_local(cache_base, a);
-                if let (Some(_a_str), Some(_b_str), Some(target_local)) = (
+                if let (Some(a_str), Some(b_str), Some(target_local)) = (
                     a.downcast_ref_if_exact::<PyStr>(vm),
                     b.downcast_ref_if_exact::<PyStr>(vm),
                     target_local,
                 ) {
+                    vm.check_memory(a_str.byte_len() + b_str.byte_len())?;
                     let right = self.pop_value();
                     let left = self.pop_value();
 
@@ -2126,10 +2128,12 @@ impl ExecutingFrame<'_> {
             }
             */
             Instruction::BuildString { count: size } => {
-                let s: Wtf8Buf = self
-                    .pop_multiple(size.get(arg) as usize)
-                    .map(|pyobj| pyobj.downcast::<PyStr>().unwrap())
-                    .collect();
+                let mut s = Wtf8Buf::new();
+                for part in self.pop_multiple(size.get(arg) as usize) {
+                    let part = part.downcast::<PyStr>().unwrap();
+                    vm.check_growth(s.len(), s.capacity(), part.byte_len(), 1)?;
+                    s.push_wtf8(part.as_wtf8());
+                }
                 self.push_value(vm.ctx.new_str(s).into());
                 Ok(None)
             }
@@ -2645,7 +2649,7 @@ impl ExecutingFrame<'_> {
                     // SAFETY: trust compiler
                     obj.downcast_unchecked_ref()
                 };
-                list.append(item);
+                list.append(item, vm)?;
                 Ok(None)
             }
             Instruction::ListExtend { i } => {
@@ -4188,6 +4192,7 @@ impl ExecutingFrame<'_> {
                     a.downcast_ref_if_exact::<PyStr>(vm),
                     b.downcast_ref_if_exact::<PyStr>(vm),
                 ) {
+                    vm.check_memory(a_str.byte_len() + b_str.byte_len())?;
                     let result = a_str.as_wtf8().py_add(b_str.as_wtf8());
                     self.pop_value();
                     self.pop_value();
@@ -4712,7 +4717,7 @@ impl ExecutingFrame<'_> {
                         if let Some(list_obj) = self_or_null.as_ref()
                             && let Some(list) = list_obj.downcast_ref::<PyList>()
                         {
-                            list.append(item);
+                            list.append(item, vm)?;
                             // CALL_LIST_APPEND fuses the following POP_TOP.
                             self.jump_relative_forward(
                                 1,

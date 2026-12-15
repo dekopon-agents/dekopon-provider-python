@@ -263,7 +263,11 @@ where
             };
             Ok(Some(T::try_from_object(self.vm, obj)?))
         };
-        let next = PyIter::new(self.obj.borrow()).next(self.vm);
+        // Native iteration runs no bytecode, so the eval loop's check never sees it.
+        let next = self
+            .vm
+            .check_reserve()
+            .and_then(|()| PyIter::new(self.obj.borrow()).next(self.vm));
         imp(next).transpose()
     }
 

@@ -1862,7 +1862,21 @@ impl VirtualMachine {
         } else {
             return self.map_py_iter(value, func);
         };
-        slice.iter().map(|obj| func(obj.clone())).collect()
+        self.map_slice(slice, func)
+    }
+
+    /// Map each element into one allocation of the exact size, checked first.
+    pub(crate) fn map_slice<T>(
+        &self,
+        slice: &[PyObjectRef],
+        mut f: impl FnMut(PyObjectRef) -> PyResult<T>,
+    ) -> PyResult<Vec<T>> {
+        self.check_memory(slice.len() * size_of::<T>())?;
+        let mut mapped = Vec::with_capacity(slice.len());
+        for element in slice {
+            mapped.push(f(element.clone())?);
+        }
+        Ok(mapped)
     }
 
     pub fn map_iterable_object<F, R>(&self, obj: &PyObject, mut f: F) -> PyResult<PyResult<Vec<R>>>
@@ -1918,9 +1932,12 @@ impl VirtualMachine {
             return Ok(Vec::new());
         }
 
-        let mut results = PyIterIter::new(self, iter.as_ref(), cap)
-            .map(|element| f(element?))
-            .collect::<PyResult<Vec<_>>>()?;
+        let mut results = Vec::new();
+        for element in PyIterIter::new(self, iter.as_ref(), cap) {
+            let element = f(element?)?;
+            self.try_reserve(&mut results, 1)?;
+            results.push(element);
+        }
         results.shrink_to_fit();
         Ok(results)
     }
@@ -2009,7 +2026,7 @@ impl VirtualMachine {
             return true;
         }
 
-        false
+        self.memory_check_due()
     }
 
     #[inline]
@@ -2033,7 +2050,7 @@ impl VirtualMachine {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            Ok(())
+            self.check_reserve()
         }
     }
 

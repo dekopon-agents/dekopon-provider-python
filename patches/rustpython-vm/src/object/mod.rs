@@ -1,6 +1,7 @@
 mod core;
 mod ext;
 mod payload;
+mod refcount;
 mod traverse;
 mod traverse_object;
 

@@ -457,28 +457,24 @@ impl GcState {
         }
 
         // Step 3: Subtract internal references
-        // Pre-compute referent pointers once per object so that both step 3
-        // (subtract refs) and step 4 (BFS reachability) see the same snapshot
-        // of each object's children. Without this, a dict whose write lock is
-        // held during one traversal but not the other can yield inconsistent
-        // results, causing live objects to be incorrectly collected.
-        let mut referents_map: std::collections::HashMap<GcPtr, Vec<NonNull<PyObject>>> =
-            std::collections::HashMap::new();
+        // Dekopon: upstream copies every child pointer here, so that another thread's write lock
+        // cannot make steps 3 and 4 see different children. This build has one thread, and no
+        // Python code runs between the two steps. The copy needed as much memory as the lists.
         for &ptr in &collecting {
             let obj = unsafe { ptr.0.as_ref() };
             if obj.strong_count() == 0 {
                 continue;
             }
-            let referent_ptrs = unsafe { obj.gc_get_referent_ptrs() };
-            referents_map.insert(ptr, referent_ptrs.clone());
-            for child_ptr in referent_ptrs {
-                let gc_ptr = GcPtr(child_ptr);
-                if collecting.contains(&gc_ptr)
-                    && let Some(refs) = gc_refs.get_mut(&gc_ptr)
-                {
+            obj.gc_visit_referents(&mut |child| {
+                // Only tracked objects are collected. Asking first spares a lookup for each number
+                // or string in a long list.
+                if !child.is_gc_tracked() {
+                    return;
+                }
+                if let Some(refs) = gc_refs.get_mut(&GcPtr(NonNull::from(child))) {
                     *refs = refs.saturating_sub(1);
                 }
-            }
+            });
         }
 
         // Step 4: Find reachable objects (gc_refs > 0) and traverse from them
@@ -495,19 +491,15 @@ impl GcState {
         while let Some(ptr) = worklist.pop() {
             let obj = unsafe { ptr.0.as_ref() };
             if obj.is_gc_tracked() {
-                // Reuse the pre-computed referent pointers from step 3.
-                // For objects that were skipped in step 3 (strong_count was 0),
-                // compute them now as a fallback.
-                let referent_ptrs = referents_map
-                    .get(&ptr)
-                    .cloned()
-                    .unwrap_or_else(|| unsafe { obj.gc_get_referent_ptrs() });
-                for child_ptr in referent_ptrs {
-                    let gc_ptr = GcPtr(child_ptr);
+                obj.gc_visit_referents(&mut |child| {
+                    if !child.is_gc_tracked() {
+                        return;
+                    }
+                    let gc_ptr = GcPtr(NonNull::from(child));
                     if collecting.contains(&gc_ptr) && reachable.insert(gc_ptr) {
                         worklist.push(gc_ptr);
                     }
-                }
+                });
             }
         }
 
@@ -632,13 +624,12 @@ impl GcState {
         let mut worklist: Vec<GcPtr> = resurrected_set.iter().copied().collect();
         while let Some(ptr) = worklist.pop() {
             let obj = unsafe { ptr.0.as_ref() };
-            let referent_ptrs = unsafe { obj.gc_get_referent_ptrs() };
-            for child_ptr in referent_ptrs {
-                let child_gc_ptr = GcPtr(child_ptr);
+            obj.gc_visit_referents(&mut |child| {
+                let child_gc_ptr = GcPtr(NonNull::from(child));
                 if unreachable_set.contains(&child_gc_ptr) && resurrected_set.insert(child_gc_ptr) {
                     worklist.push(child_gc_ptr);
                 }
-            }
+            });
         }
 
         // Partition into resurrected and truly dead

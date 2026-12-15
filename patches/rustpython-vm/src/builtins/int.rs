@@ -145,6 +145,11 @@ fn inner_pow(int1: &BigInt, int2: &BigInt, vm: &VirtualMachine) -> PyResult {
         float::float_pow(v1, v2, vm)
     } else {
         let value = if let Some(v2) = int2.to_u64() {
+            let bits = int1.bits();
+            if bits > 1 {
+                let bytes = bits.saturating_mul(v2) / 8;
+                vm.check_memory(usize::try_from(bytes).unwrap_or(usize::MAX))?;
+            }
             return Ok(vm.ctx.new_int(Pow::pow(int1, v2)).into());
         } else if int1.is_one() {
             1
@@ -191,8 +196,11 @@ fn inner_lshift(base: &BigInt, bits: &BigInt, vm: &VirtualMachine) -> PyResult {
         bits,
         |base, bits| base << bits,
         |bits, vm| {
-            bits.to_usize()
-                .ok_or_else(|| vm.new_overflow_error("the number is too large to convert to int"))
+            let bits = bits
+                .to_usize()
+                .ok_or_else(|| vm.new_overflow_error("the number is too large to convert to int"))?;
+            vm.check_memory(bits / 8)?;
+            Ok(bits)
         },
         vm,
     )

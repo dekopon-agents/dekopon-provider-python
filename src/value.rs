@@ -29,6 +29,8 @@ impl ConversionError {
 
 struct Budget {
     nodes: usize,
+    /// Bytes of string copied so far: an oversized result is refused before it is copied whole.
+    text: usize,
     ancestors: HashSet<usize>,
 }
 
@@ -64,6 +66,14 @@ impl Budget {
         Ok(())
     }
 
+    fn copy_text(&mut self, text: &str) -> Result<String, ConversionError> {
+        self.text = self.text.saturating_add(text.len());
+        if self.text > RESULT_BYTES {
+            return Err(result_too_large());
+        }
+        Ok(text.to_owned())
+    }
+
     fn enter_container(&mut self, id: usize) -> Result<(), ConversionError> {
         if !self.ancestors.insert(id) {
             return Err(ConversionError::new("cyclic values are not supported"));
@@ -82,17 +92,20 @@ pub(crate) fn py_to_safe_json(
 ) -> Result<Value, ConversionError> {
     let mut budget = Budget {
         nodes: 0,
+        text: 0,
         ancestors: HashSet::new(),
     };
     let value = py_to_json_inner(object, vm, 1, &mut budget)?;
     let encoded = serde_json::to_vec(&value)
         .map_err(|_| ConversionError::new("value could not be encoded as JSON"))?;
     if encoded.len() > RESULT_BYTES {
-        return Err(ConversionError::new(format!(
-            "encoded value exceeds {RESULT_BYTES} bytes"
-        )));
+        return Err(result_too_large());
     }
     Ok(value)
+}
+
+fn result_too_large() -> ConversionError {
+    ConversionError::new(format!("encoded value exceeds {RESULT_BYTES} bytes"))
 }
 
 fn py_to_json_inner(
@@ -136,7 +149,7 @@ fn py_to_json_inner(
             .downcast_ref::<PyStr>()
             .and_then(|value| value.to_str())
             .ok_or_else(|| ConversionError::new("strings must contain valid UTF-8"))?;
-        return Ok(Value::String(value.to_owned()));
+        return budget.copy_text(value).map(Value::String);
     }
     if class.is(vm.ctx.types.list_type) {
         let list = object
@@ -183,10 +196,8 @@ fn py_to_json_inner(
                     .downcast_ref::<PyStr>()
                     .and_then(|value| value.to_str())
                     .ok_or_else(|| ConversionError::new("dict keys must contain valid UTF-8"))?;
-                output.insert(
-                    key.to_owned(),
-                    py_to_json_inner(&value, vm, depth + 1, budget)?,
-                );
+                let key = budget.copy_text(key)?;
+                output.insert(key, py_to_json_inner(&value, vm, depth + 1, budget)?);
             }
             Ok(Value::Object(output))
         })();

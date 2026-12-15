@@ -65,6 +65,7 @@ pub mod function;
 pub mod getpath;
 pub mod import;
 mod intern;
+mod memory;
 pub mod iter;
 pub mod object;
 

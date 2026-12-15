@@ -112,7 +112,7 @@ impl PyByteArray {
             SequenceIndex::Int(i) => zelf._setitem_by_index(i, value, vm),
             SequenceIndex::Slice(slice) => {
                 let items = if zelf.is(&value) {
-                    zelf.borrow_buf().to_vec()
+                    vm.copy_slice(&zelf.borrow_buf())?
                 } else {
                     bytes_from_object(vm, &value)?
                 };
@@ -241,9 +241,11 @@ impl PyByteArray {
         other: ArgBytesLike,
         vm: &VirtualMachine,
     ) -> PyResult<PyRef<Self>> {
-        zelf.try_resizable(vm)?
-            .elements
-            .extend(&*other.borrow_buf());
+        let mut inner = zelf.try_resizable(vm)?;
+        let other = other.borrow_buf();
+        vm.try_reserve(&mut inner.elements, other.len())?;
+        inner.elements.extend_from_slice(&other);
+        drop(inner);
         Ok(zelf)
     }
 
@@ -497,9 +499,13 @@ impl PyByteArray {
     }
 
     #[pymethod]
-    fn splitlines(&self, options: anystr::SplitLinesArgs, vm: &VirtualMachine) -> Vec<PyObjectRef> {
+    fn splitlines(
+        &self,
+        options: anystr::SplitLinesArgs,
+        vm: &VirtualMachine,
+    ) -> PyResult<Vec<PyObjectRef>> {
         self.inner()
-            .splitlines(options, |x| vm.ctx.new_bytearray(x.to_vec()).into())
+            .splitlines(options, |x| vm.ctx.new_bytearray(x.to_vec()).into(), vm)
     }
 
     #[pymethod]
@@ -519,8 +525,8 @@ impl PyByteArray {
     }
 
     #[pymethod]
-    fn copy(&self) -> Self {
-        self.borrow_buf().to_vec().into()
+    fn copy(&self, vm: &VirtualMachine) -> PyResult<Self> {
+        Ok(vm.copy_slice(&self.borrow_buf())?.into())
     }
 
     #[pymethod]
@@ -552,7 +558,10 @@ impl PyByteArray {
         if size < 0 {
             return Err(vm.new_value_error("bytearray.resize(): new size must be >= 0"));
         }
-        self.try_resizable(vm)?.elements.resize(size as usize, 0);
+        let elements = &mut self.try_resizable(vm)?.elements;
+        let additional = (size as usize).saturating_sub(elements.len());
+        vm.try_reserve(elements, additional)?;
+        elements.resize(size as usize, 0);
         Ok(())
     }
 
@@ -588,6 +597,7 @@ impl Py<PyByteArray> {
         let value = value_from_object(vm, &object)?;
         let elements = &mut self.try_resizable(vm)?.elements;
         let index = elements.saturate_index(index);
+        vm.try_reserve(elements, 1)?;
         elements.insert(index, value);
         Ok(())
     }
@@ -595,7 +605,9 @@ impl Py<PyByteArray> {
     #[pymethod]
     fn append(&self, object: PyObjectRef, vm: &VirtualMachine) -> PyResult<()> {
         let value = value_from_object(vm, &object)?;
-        self.try_resizable(vm)?.elements.push(value);
+        let elements = &mut self.try_resizable(vm)?.elements;
+        vm.try_reserve(elements, 1)?;
+        elements.push(value);
         Ok(())
     }
 
@@ -616,7 +628,9 @@ impl Py<PyByteArray> {
             PyByteArray::irepeat(self, 2, vm)
         } else {
             let items = bytes_from_object(vm, &object)?;
-            self.try_resizable(vm)?.elements.extend(items);
+            let elements = &mut self.try_resizable(vm)?.elements;
+            vm.try_reserve(elements, items.len())?;
+            elements.extend(items);
             Ok(())
         }
     }

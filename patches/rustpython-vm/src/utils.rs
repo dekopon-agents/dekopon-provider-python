@@ -61,8 +61,10 @@ where
             .expect("this is not called for empty collection");
         repr.push_wtf8(first.as_wtf8());
         for part in parts_iter {
+            let part = part?;
+            vm.check_growth(repr.len(), repr.capacity(), part.byte_len() + 2, 1)?;
             repr.push_str(", ");
-            repr.push_wtf8(part?.as_wtf8());
+            repr.push_wtf8(part.as_wtf8());
         }
     }
     repr.push_str(suffix);

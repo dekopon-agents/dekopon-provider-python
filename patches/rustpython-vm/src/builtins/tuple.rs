@@ -51,7 +51,12 @@ unsafe impl Traverse for PyTuple {
 
     fn clear(&mut self, out: &mut Vec<PyObjectRef>) {
         let elements = core::mem::take(&mut self.elements);
-        out.extend(elements.into_vec());
+        // Hand the buffer over: freeing a tuple must not need a second one.
+        if out.is_empty() {
+            *out = elements.into_vec();
+        } else {
+            out.extend(elements.into_vec());
+        }
     }
 }
 

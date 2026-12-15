@@ -590,6 +590,7 @@ impl Py<PyStr> {
 impl PyStr {
     fn __add__(zelf: PyRef<Self>, other: PyObjectRef, vm: &VirtualMachine) -> PyResult {
         if let Some(other) = other.downcast_ref::<Self>() {
+            vm.check_memory(zelf.byte_len() + other.byte_len())?;
             let bytes = zelf.as_wtf8().py_add(other.as_wtf8());
             Ok(unsafe {
                 // SAFETY: `kind` is safely decided
@@ -770,38 +771,42 @@ impl PyStr {
                 vm,
                 || zelf.as_object().to_owned(),
                 |v, s, vm| {
-                    v.as_bytes()
-                        .split_str(s)
-                        .map(|s| unsafe { AsciiStr::from_ascii_unchecked(s) }.to_pyobject(vm))
-                        .collect()
+                    vm.collect_objects(
+                        v.as_bytes()
+                            .split_str(s)
+                            .map(|s| unsafe { AsciiStr::from_ascii_unchecked(s) }.to_pyobject(vm)),
+                    )
                 },
                 |v, s, n, vm| {
-                    v.as_bytes()
-                        .splitn_str(n, s)
-                        .map(|s| unsafe { AsciiStr::from_ascii_unchecked(s) }.to_pyobject(vm))
-                        .collect()
+                    vm.collect_objects(
+                        v.as_bytes()
+                            .splitn_str(n, s)
+                            .map(|s| unsafe { AsciiStr::from_ascii_unchecked(s) }.to_pyobject(vm)),
+                    )
                 },
                 |v, n, vm| {
-                    v.as_bytes().py_split_whitespace(n, |s| {
-                        unsafe { AsciiStr::from_ascii_unchecked(s) }.to_pyobject(vm)
-                    })
+                    v.as_bytes().py_split_whitespace(
+                        n,
+                        |s| unsafe { AsciiStr::from_ascii_unchecked(s) }.to_pyobject(vm),
+                        vm,
+                    )
                 },
             ),
             PyKindStr::Utf8(s) => s.py_split(
                 args,
                 vm,
                 || zelf.as_object().to_owned(),
-                |v, s, vm| v.split(s).map(|s| vm.ctx.new_str(s).into()).collect(),
-                |v, s, n, vm| v.splitn(n, s).map(|s| vm.ctx.new_str(s).into()).collect(),
-                |v, n, vm| v.py_split_whitespace(n, |s| vm.ctx.new_str(s).into()),
+                |v, s, vm| vm.collect_objects(v.split(s).map(|s| vm.ctx.new_str(s).into())),
+                |v, s, n, vm| vm.collect_objects(v.splitn(n, s).map(|s| vm.ctx.new_str(s).into())),
+                |v, n, vm| v.py_split_whitespace(n, |s| vm.ctx.new_str(s).into(), vm),
             ),
             PyKindStr::Wtf8(w) => w.py_split(
                 args,
                 vm,
                 || zelf.as_object().to_owned(),
-                |v, s, vm| v.split(s).map(|s| vm.ctx.new_str(s).into()).collect(),
-                |v, s, n, vm| v.splitn(n, s).map(|s| vm.ctx.new_str(s).into()).collect(),
-                |v, n, vm| v.py_split_whitespace(n, |s| vm.ctx.new_str(s).into()),
+                |v, s, vm| vm.collect_objects(v.split(s).map(|s| vm.ctx.new_str(s).into())),
+                |v, s, n, vm| vm.collect_objects(v.splitn(n, s).map(|s| vm.ctx.new_str(s).into())),
+                |v, n, vm| v.py_split_whitespace(n, |s| vm.ctx.new_str(s).into(), vm),
             ),
         }?;
         Ok(elements)
@@ -813,9 +818,9 @@ impl PyStr {
             args,
             vm,
             || zelf.as_object().to_owned(),
-            |v, s, vm| v.rsplit(s).map(|s| vm.ctx.new_str(s).into()).collect(),
-            |v, s, n, vm| v.rsplitn(n, s).map(|s| vm.ctx.new_str(s).into()).collect(),
-            |v, n, vm| v.py_rsplit_whitespace(n, |s| vm.ctx.new_str(s).into()),
+            |v, s, vm| vm.collect_objects(v.rsplit(s).map(|s| vm.ctx.new_str(s).into())),
+            |v, s, n, vm| vm.collect_objects(v.rsplitn(n, s).map(|s| vm.ctx.new_str(s).into())),
+            |v, n, vm| v.py_rsplit_whitespace(n, |s| vm.ctx.new_str(s).into(), vm),
         )?;
         // Unlike Python rsplit, Rust rsplitn returns an iterator that
         // starts from the end of the string.
@@ -1120,7 +1125,11 @@ impl PyStr {
     }
 
     #[pymethod]
-    fn splitlines(&self, args: anystr::SplitLinesArgs, vm: &VirtualMachine) -> Vec<PyObjectRef> {
+    fn splitlines(
+        &self,
+        args: anystr::SplitLinesArgs,
+        vm: &VirtualMachine,
+    ) -> PyResult<Vec<PyObjectRef>> {
         let into_wrapper = |s: &Wtf8| self.new_substr(s.to_owned()).to_pyobject(vm);
         let mut elements = Vec::new();
         let mut last_i = 0;
@@ -1143,12 +1152,12 @@ impl PyStr {
                 last_i..i
             };
             last_i = i + end_len;
-            elements.push(into_wrapper(&self_str[range]));
+            vm.push_object(&mut elements, into_wrapper(&self_str[range]))?;
         }
         if last_i != self_str.len() {
-            elements.push(into_wrapper(&self_str[last_i..]));
+            vm.push_object(&mut elements, into_wrapper(&self_str[last_i..]))?;
         }
-        elements
+        Ok(elements)
     }
 
     #[pymethod]
@@ -1167,7 +1176,12 @@ impl PyStr {
                     first.as_wtf8().to_owned()
                 }
             }
-            Err(iter) => zelf.as_wtf8().py_join(iter)?,
+            Err(iter) => {
+                let check = |vm: &VirtualMachine, joined: &mut Wtf8Buf, additional| {
+                    vm.check_growth(joined.len(), joined.capacity(), additional, 1)
+                };
+                zelf.as_wtf8().py_join(iter, check, vm)?
+            }
         };
         Ok(vm.ctx.new_str(joined))
     }
@@ -1601,6 +1615,7 @@ impl AsNumber for PyStr {
                 let Some(b) = b.downcast_ref::<PyStr>() else {
                     return Ok(vm.ctx.not_implemented());
                 };
+                vm.check_memory(a.byte_len() + b.byte_len())?;
                 let bytes = a.as_wtf8().py_add(b.as_wtf8());
                 Ok(unsafe {
                     let kind = a.kind() | b.kind();
@@ -1807,6 +1822,13 @@ pub fn init(ctx: &'static Context) {
 impl SliceableSequenceOp for PyStr {
     type Item = CodePoint;
     type Sliced = Self;
+
+    fn sliced_bytes(&self, len: usize) -> usize {
+        match self.as_str_kind() {
+            PyKindStr::Ascii(_) => len,
+            _ => (len * 4).min(self.byte_len()),
+        }
+    }
 
     fn do_get(&self, index: usize) -> Self::Item {
         self.data.nth_char(index)
@@ -2260,7 +2282,12 @@ impl AnyStr for str {
         Self::len(self)
     }
 
-    fn py_split_whitespace<F>(&self, maxsplit: isize, convert: F) -> Vec<PyObjectRef>
+    fn py_split_whitespace<F>(
+        &self,
+        maxsplit: isize,
+        convert: F,
+        vm: &VirtualMachine,
+    ) -> PyResult<Vec<PyObjectRef>>
     where
         F: Fn(&Self) -> PyObjectRef,
     {
@@ -2276,17 +2303,22 @@ impl AnyStr for str {
             if count == 0 {
                 break;
             }
-            splits.push(convert(&self[last_offset..offset]));
+            vm.push_object(&mut splits, convert(&self[last_offset..offset]))?;
             last_offset = offset + 1;
             count -= 1;
         }
         if last_offset != self.len() {
-            splits.push(convert(&self[last_offset..]));
+            vm.push_object(&mut splits, convert(&self[last_offset..]))?;
         }
-        splits
+        Ok(splits)
     }
 
-    fn py_rsplit_whitespace<F>(&self, maxsplit: isize, convert: F) -> Vec<PyObjectRef>
+    fn py_rsplit_whitespace<F>(
+        &self,
+        maxsplit: isize,
+        convert: F,
+        vm: &VirtualMachine,
+    ) -> PyResult<Vec<PyObjectRef>>
     where
         F: Fn(&Self) -> PyObjectRef,
     {
@@ -2302,14 +2334,14 @@ impl AnyStr for str {
             if count == 0 {
                 break;
             }
-            splits.push(convert(&self[offset + 1..last_offset]));
+            vm.push_object(&mut splits, convert(&self[offset + 1..last_offset]))?;
             last_offset = offset;
             count -= 1;
         }
         if last_offset != 0 {
-            splits.push(convert(&self[..last_offset]));
+            vm.push_object(&mut splits, convert(&self[..last_offset]))?;
         }
-        splits
+        Ok(splits)
     }
 }
 
@@ -2371,7 +2403,12 @@ impl AnyStr for Wtf8 {
         self.is_empty()
     }
 
-    fn py_split_whitespace<F>(&self, maxsplit: isize, convert: F) -> Vec<PyObjectRef>
+    fn py_split_whitespace<F>(
+        &self,
+        maxsplit: isize,
+        convert: F,
+        vm: &VirtualMachine,
+    ) -> PyResult<Vec<PyObjectRef>>
     where
         F: Fn(&Self) -> PyObjectRef,
     {
@@ -2390,17 +2427,22 @@ impl AnyStr for Wtf8 {
             if count == 0 {
                 break;
             }
-            splits.push(convert(&self[last_offset..offset]));
+            vm.push_object(&mut splits, convert(&self[last_offset..offset]))?;
             last_offset = offset + 1;
             count -= 1;
         }
         if last_offset != self.len() {
-            splits.push(convert(&self[last_offset..]));
+            vm.push_object(&mut splits, convert(&self[last_offset..]))?;
         }
-        splits
+        Ok(splits)
     }
 
-    fn py_rsplit_whitespace<F>(&self, maxsplit: isize, convert: F) -> Vec<PyObjectRef>
+    fn py_rsplit_whitespace<F>(
+        &self,
+        maxsplit: isize,
+        convert: F,
+        vm: &VirtualMachine,
+    ) -> PyResult<Vec<PyObjectRef>>
     where
         F: Fn(&Self) -> PyObjectRef,
     {
@@ -2420,14 +2462,14 @@ impl AnyStr for Wtf8 {
             if count == 0 {
                 break;
             }
-            splits.push(convert(&self[offset + 1..last_offset]));
+            vm.push_object(&mut splits, convert(&self[offset + 1..last_offset]))?;
             last_offset = offset;
             count -= 1;
         }
         if last_offset != 0 {
-            splits.push(convert(&self[..last_offset]));
+            vm.push_object(&mut splits, convert(&self[..last_offset]))?;
         }
-        splits
+        Ok(splits)
     }
 }
 
@@ -2493,7 +2535,12 @@ impl AnyStr for AsciiStr {
         self.is_empty()
     }
 
-    fn py_split_whitespace<F>(&self, maxsplit: isize, convert: F) -> Vec<PyObjectRef>
+    fn py_split_whitespace<F>(
+        &self,
+        maxsplit: isize,
+        convert: F,
+        vm: &VirtualMachine,
+    ) -> PyResult<Vec<PyObjectRef>>
     where
         F: Fn(&Self) -> PyObjectRef,
     {
@@ -2505,18 +2552,23 @@ impl AnyStr for AsciiStr {
                 if count == 0 {
                     break;
                 }
-                splits.push(convert(&haystack[..offset]));
+                vm.push_object(&mut splits, convert(&haystack[..offset]))?;
                 count -= 1;
             }
             haystack = &haystack[offset + 1..];
         }
         if !haystack.is_empty() {
-            splits.push(convert(haystack));
+            vm.push_object(&mut splits, convert(haystack))?;
         }
-        splits
+        Ok(splits)
     }
 
-    fn py_rsplit_whitespace<F>(&self, maxsplit: isize, convert: F) -> Vec<PyObjectRef>
+    fn py_rsplit_whitespace<F>(
+        &self,
+        maxsplit: isize,
+        convert: F,
+        vm: &VirtualMachine,
+    ) -> PyResult<Vec<PyObjectRef>>
     where
         F: Fn(&Self) -> PyObjectRef,
     {
@@ -2529,15 +2581,15 @@ impl AnyStr for AsciiStr {
                 if count == 0 {
                     break;
                 }
-                splits.push(convert(&haystack[offset + 1..]));
+                vm.push_object(&mut splits, convert(&haystack[offset + 1..]))?;
                 count -= 1;
             }
             haystack = &haystack[..offset];
         }
         if !haystack.is_empty() {
-            splits.push(convert(haystack));
+            vm.push_object(&mut splits, convert(haystack))?;
         }
-        splits
+        Ok(splits)
     }
 }
 

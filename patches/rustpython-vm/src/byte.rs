@@ -4,8 +4,8 @@ use crate::{PyObject, PyResult, VirtualMachine};
 use num_traits::ToPrimitive;
 
 pub fn bytes_from_object(vm: &VirtualMachine, obj: &PyObject) -> PyResult<Vec<u8>> {
-    if let Ok(elements) = obj.try_bytes_like(vm, |bytes| bytes.to_vec()) {
-        return Ok(elements);
+    if let Ok(elements) = obj.try_bytes_like(vm, |bytes| vm.copy_slice(bytes)) {
+        return elements;
     }
 
     if !obj.fast_isinstance(vm.ctx.types.str_type)

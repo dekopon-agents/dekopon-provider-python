@@ -132,8 +132,12 @@ There is no provider-local source-bundle or canonical-environment build pipeline
 ## Host-enforced termination
 
 Provider code does **not** enforce instruction fuel, wall time, or linear memory and cannot turn a
-Wasmtime trap into a data envelope. Fuel exhaustion, epoch/Tokio deadline cancellation, memory
-allocation failure, and host input/output refusal remain host execution errors.
+Wasmtime trap into a data envelope. Fuel exhaustion, epoch/Tokio deadline cancellation, a failed
+memory allocation, and host input/output refusal remain host execution errors.
+
+The interpreter asks its allocator for room before large allocations and at intervals in between, and
+raises a catchable `MemoryError` when there is none. This makes the failure readable; it is not a limit.
+The host's memory limit is the boundary, and a built-in call that allocates without asking still traps.
 
 An empty-linker immediate host cannot instantiate this component. Use the real broker with
 linking of the seven declared interfaces and the profiled-limit evidence in
@@ -161,7 +165,8 @@ measurements in `docs/deployment-profile.md`.
 
 Malformed capability input and unknown capabilities are stable SDK `ProviderError` failures.
 Python syntax, runtime, YAML, and result-conversion failures return bounded data with
-`ok: false`; tracebacks, locals, and stderr are omitted. Host fuel/deadline/memory/output failures
+`ok: false`, and so normally does running out of memory; tracebacks, locals, and stderr are omitted.
+Host fuel/deadline/output failures, and memory failures the interpreter did not foresee,
 trap outside that envelope. Failures can follow completed HTTP requests; they do not imply rollback.
 Filesystem and generic provider calls remain unavailable. A child script may run through the
 scoped spawn handle only. `run(script, stdin=None|INHERIT)` accepts no `input=` bytes; inherit
