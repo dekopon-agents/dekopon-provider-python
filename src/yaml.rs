@@ -379,7 +379,6 @@ for replacement in [original, int, 42, Malicious, None]:
         assert type(error) is original
     else:
         raise AssertionError('missing error')
-result = True
 "#,
                             "<yaml-exception-regression>".to_owned(),
                         )
@@ -472,7 +471,7 @@ result = True
             }
             if let Ok(value) = load_yaml(&source) {
                 let encoded = serde_json::to_vec(&value).expect("safe YAML is JSON encodable");
-                assert!(encoded.len() <= crate::limits::RESULT_BYTES);
+                assert!(encoded.len() <= crate::limits::SAFE_VALUE_BYTES);
             }
         }
     }

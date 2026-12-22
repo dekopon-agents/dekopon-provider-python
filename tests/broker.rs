@@ -4,7 +4,7 @@ use dekopon_provider_sdk::{CommandRunOutcome, provider};
 use dekopon_provider_sdk_testkit::HarnessError;
 use dekopon_provider_sdk_testkit::{Harness, Native, conformance};
 use dekopon_python_provider::PythonProvider;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::path::PathBuf;
 
 fn component() -> PathBuf {
@@ -12,8 +12,102 @@ fn component() -> PathBuf {
         .expect("DEKOPON_PROVIDER_COMPONENT must point at freshly built component")
         .into()
 }
-fn answer(output: &[u8]) -> Value {
-    serde_json::from_slice(output).expect("bounded JSON on stdout")
+
+fn eval(script: &str) -> dekopon_provider_sdk_testkit::ComponentOutput {
+    Harness::<PythonProvider>::get(component())
+        .call("python.eval", json!({"script":script}))
+        .expect("component invocation")
+}
+
+#[test]
+fn prints_only_script_bytes_and_warns_only_for_a_silent_global_result() {
+    let hint = "nothing was printed; result is no longer returned, so use print(result)\n";
+    for (script, stdout, stderr) in [
+        ("print('a'); print('b')", "a\nb\n", ""),
+        ("print('é', end='')", "é", ""),
+        ("pass", "", ""),
+        ("assert 'result' not in globals()", "", ""),
+        ("def f(): result = 1\nf()", "", ""),
+        ("result = 1", "", hint),
+        ("result = None", "", hint),
+        ("result = []; result.append(result)", "", hint),
+        ("result = 1; print('x')", "x\n", ""),
+        ("result = object(); print('x')", "x\n", ""),
+    ] {
+        let output = eval(script);
+        assert_eq!(output.status, 0, "{script}: {}", output.stderr);
+        assert_eq!(output.stdout, stdout.as_bytes(), "{script}");
+        assert_eq!(output.stderr, stderr, "{script}");
+    }
+}
+
+#[test]
+fn printed_lines_remain_addressable_in_large_output() {
+    let output = eval("for n in range(1, 3001): print('number', n)");
+    assert_eq!(output.status, 0, "{}", output.stderr);
+    let text = std::str::from_utf8(&output.stdout).unwrap();
+    assert_eq!(text.lines().count(), 3000);
+    assert!(
+        text.lines()
+            .skip(1999)
+            .take(11)
+            .eq((2000..=2010).map(|n| format!("number {n}")))
+    );
+}
+
+#[test]
+fn exceptions_preserve_stdout_and_exit_one() {
+    for (script, stdout) in [
+        ("print('x'); raise ValueError('bad')", "x\n"),
+        ("result = 1; raise ValueError('bad')", ""),
+    ] {
+        let output = eval(script);
+        assert_eq!(output.status, 1);
+        assert_eq!(output.stdout, stdout.as_bytes());
+        assert_eq!(output.stderr, "ValueError: bad\n");
+    }
+    let syntax = eval("if:");
+    assert_eq!(syntax.status, 1);
+    assert!(syntax.stdout.is_empty());
+    assert!(
+        syntax.stderr.starts_with("SyntaxError: "),
+        "{}",
+        syntax.stderr
+    );
+    assert_eq!(syntax.stderr.lines().count(), 1);
+}
+
+#[test]
+fn stdout_cap_marks_only_cut_output_on_its_own_line() {
+    let exact = eval("print('x' * 65536, end='')");
+    assert_eq!(exact.status, 0);
+    assert_eq!(exact.stdout, vec![b'x'; 65536]);
+    let marker = "[stdout truncated at 65536 bytes]\n";
+    for (script, expected, status, stderr) in [
+        (
+            "print('x' * 70000)",
+            format!("{}\n{marker}", "x".repeat(65536)),
+            0,
+            "",
+        ),
+        (
+            "print('a' * 65535 + 'é'); print('z')",
+            format!("{}\n{marker}", "a".repeat(65535)),
+            0,
+            "",
+        ),
+        (
+            "print('x' * 65535); print('y'); raise ValueError('bad')",
+            format!("{}\n{marker}", "x".repeat(65535)),
+            1,
+            "ValueError: bad\n",
+        ),
+    ] {
+        let output = eval(script);
+        assert_eq!(output.status, status, "{}", output.stderr);
+        assert_eq!(output.stdout, expected.as_bytes());
+        assert_eq!(output.stderr, stderr);
+    }
 }
 
 #[test]
@@ -39,7 +133,7 @@ fn broker_component_and_native_keep_sandbox_and_script_streams() {
         .stack_size(32 * 1024 * 1024)
         .spawn(|| {
             let path = component();
-            let source = b"print('hello')\nresult = 40 + 2\n";
+            let source = b"print('hello')\nprint(40 + 2)\n";
             let input = json!({"script":"", "stdin_script":true});
             let real = Harness::<PythonProvider>::get(&path)
                 .stdin(source.to_vec())
@@ -49,26 +143,25 @@ fn broker_component_and_native_keep_sandbox_and_script_streams() {
             let native = Native::<PythonProvider>::new().stdin(source.to_vec());
             let local = native.call("python.eval", &input.to_string());
             assert_eq!(local.status, 0, "{}", local.stderr);
-            assert_eq!(answer(&real.stdout), answer(&local.stdout));
-            assert_eq!(answer(&real.stdout)["result"], 42);
-            assert_eq!(answer(&real.stdout)["stdout"], "hello\n");
+            assert_eq!(real.stdout, local.stdout);
+            assert_eq!(real.stdout, b"hello\n42\n");
 
             // -c is an inline proposal: piped stdin is program data, not replacement source.
             let CommandRunOutcome::Proposed {
                 input: code,
                 capability,
                 ..
-            } = provider::command::<PythonProvider>(&["-c".into(), "result = 7".into()], true)
+            } = provider::command::<PythonProvider>(&["-c".into(), "print(7)".into()], true)
             else {
                 panic!("-c must propose")
             };
             assert_eq!(capability.as_str(), "python.eval");
-            assert_eq!(code, json!({"script":"result = 7"}));
+            assert_eq!(code, json!({"script":"print(7)"}));
             let code_result = Harness::<PythonProvider>::get(&path)
                 .stdin(b"raise RuntimeError('ignored')".to_vec())
                 .call("python.eval", code)
                 .expect("-c invocation");
-            assert_eq!(answer(&code_result.stdout)["result"], 7);
+            assert_eq!(code_result.stdout, b"7\n");
         })
         .unwrap()
         .join()
@@ -103,8 +196,8 @@ fn sql_grant_cannot_expand_old_eval_and_ungranted_storage_fails_closed() {
     let old = Harness::<PythonProvider>::get(&path)
         .call("python.eval", json!({"script":"import sqlite3"}))
         .expect("old capability");
-    assert_eq!(old.status, 0, "{}", old.stderr);
-    assert_eq!(answer(&old.stdout)["error"]["type"], "ImportError");
+    assert_eq!(old.status, 1, "{}", old.stderr);
+    assert!(old.stderr.starts_with("ImportError: "));
     // The published testkit supplies no durable-files grant. A real component
     // must be rejected by its host rather than silently executing the script.
     assert!(matches!(
@@ -117,7 +210,7 @@ fn sql_grant_cannot_expand_old_eval_and_ungranted_storage_fails_closed() {
         json!({"script":"", "filename":"main.db"}),
         json!({"script":null}),
         json!({"script":"", "unknown":1}),
-        json!({"script":"result=1", "stdin_script":true}),
+        json!({"script":"pass", "stdin_script":true}),
     ] {
         let rejected = Harness::<PythonProvider>::get(&path)
             .call("python.sqlite-eval", input)
@@ -156,25 +249,20 @@ fn bad_piped_sql_is_refused_before_disabled_storage_import() {
 
 #[test]
 fn sandbox_remains_fresh_and_denies_effectful_builtins() {
-    let path = component();
-    for code in [
-        "result = 'state' in globals()",
-        "result = all(name not in __builtins__.__dict__ for name in ['open','input','eval','exec','compile'])",
-        "import os",
+    for (code, expected) in [
+        ("print('state' in globals())", "False\n"),
+        (
+            "print(all(name not in __builtins__.__dict__ for name in ['open','input','eval','exec','compile']))",
+            "True\n",
+        ),
     ] {
-        let result = Harness::<PythonProvider>::get(&path)
-            .call("python.eval", json!({"script":code}))
-            .expect("component");
-        assert_eq!(result.status, 0, "{}", result.stderr);
-        let body = answer(&result.stdout);
-        if code.contains("import os") {
-            assert_eq!(body["ok"], false);
-        } else if code.contains("state") {
-            assert_eq!(body["result"], false);
-        } else {
-            assert_eq!(body["result"], true);
-        }
+        let output = eval(code);
+        assert_eq!(output.status, 0, "{}", output.stderr);
+        assert_eq!(output.stdout, expected.as_bytes());
     }
+    let denied = eval("import os");
+    assert_eq!(denied.status, 1);
+    assert!(denied.stderr.starts_with("ImportError: "));
 }
 
 #[test]
@@ -183,22 +271,22 @@ fn repeated_evaluations_on_one_thread_close_guest_introspection_without_poisonin
         .stack_size(32 * 1024 * 1024)
         .spawn(|| {
             let first = Native::<PythonProvider>::new()
-                .call("python.eval", &json!({"script": "result = 41"}).to_string());
+                .call("python.eval", &json!({"script": "print(41)"}).to_string());
             assert_eq!(first.status, 0, "{}", first.stderr);
-            assert_eq!(answer(&first.stdout)["result"], 41);
+            assert_eq!(first.stdout, b"41\n");
             let attack = Native::<PythonProvider>::new().call(
                 "python.eval",
                 &json!({"script": "object.__subclasses__()"}).to_string(),
             );
-            assert_eq!(attack.status, 0, "{}", attack.stderr);
-            assert_eq!(answer(&attack.stdout)["ok"], false);
-            assert_eq!(answer(&attack.stdout)["error"]["type"], "AttributeError");
+            assert_eq!(attack.status, 1, "{}", attack.stderr);
+            assert!(attack.stdout.is_empty());
+            assert!(attack.stderr.starts_with("AttributeError: "));
             let healthy = Native::<PythonProvider>::new().call(
                 "python.eval",
-                &json!({"script": "import json\nresult = json.loads('[42]')"}).to_string(),
+                &json!({"script": "import json\nprint(json.loads('[42]'))"}).to_string(),
             );
             assert_eq!(healthy.status, 0, "{}", healthy.stderr);
-            assert_eq!(answer(&healthy.stdout)["result"], json!([42]));
+            assert_eq!(healthy.stdout, b"[42]\n");
         })
         .unwrap()
         .join()
@@ -206,31 +294,13 @@ fn repeated_evaluations_on_one_thread_close_guest_introspection_without_poisonin
 }
 
 #[test]
-fn dict_insertion_order_survives_the_result_and_yaml_boundaries() {
-    std::thread::Builder::new()
-        .stack_size(32 * 1024 * 1024)
-        .spawn(|| {
-            let path = component();
-            let run = |script: &str| {
-                let out = Harness::<PythonProvider>::get(&path)
-                    .call("python.eval", json!({ "script": script }))
-                    .expect("component invocation");
-                assert_eq!(out.status, 0, "{}", out.stderr);
-                out.stdout
-            };
-            let stdout = run("result = {'b': 1, 'a': {'z': 0, 'y': 1}}");
-            let text = std::str::from_utf8(&stdout).expect("utf-8 stdout");
-            assert!(
-                text.starts_with(r#"{"ok":true,"stdout":"","stdoutTruncated":false,"result":"#),
-                "{text}"
-            );
-            assert!(text.contains(r#""result":{"b":1,"a":{"z":0,"y":1}}"#), "{text}");
-            let stdout = run(
-                "import yaml\nresult = [list(yaml.safe_load('b: 1\\na: 2')), yaml.safe_dump({'b': 1, 'a': 2}) == yaml.safe_dump({'a': 2, 'b': 1})]",
-            );
-            assert_eq!(answer(&stdout)["result"], json!([["b", "a"], true]));
-        })
-        .unwrap()
-        .join()
-        .unwrap();
+fn dict_insertion_order_survives_print_and_yaml() {
+    let output = eval("print({'b': 1, 'a': {'z': 0, 'y': 1}})");
+    assert_eq!(output.status, 0, "{}", output.stderr);
+    assert_eq!(output.stdout, b"{'b': 1, 'a': {'z': 0, 'y': 1}}\n");
+    let output = eval(
+        "import yaml\nprint(list(yaml.safe_load('b: 1\\na: 2')), yaml.safe_dump({'a': 2, 'b': 1}) == yaml.safe_dump({'b': 1, 'a': 2}))",
+    );
+    assert_eq!(output.status, 0, "{}", output.stderr);
+    assert_eq!(output.stdout, b"['b', 'a'] True\n");
 }

@@ -124,27 +124,14 @@ impl Capability for Eval {
                 eval::evaluate(&script)
             }
         });
-        let mut json = serde_json::to_vec(&result).map_err(|_| {
-            PythonError::new(
-                Code::new("serialization-failed"),
-                "python response could not be serialized",
-            )
-        })?;
-        json.push(b'\n');
-        out.write_all(&json).map_err(|_| {
-            PythonError::new(
-                Code::new("write-failed"),
-                "python output could not be written",
-            )
-        })
+        write_evaluation(result, out)
     }
 }
 
 impl Capability for SqliteEval {
     type Provider = PythonProvider;
     const NAME: &'static str = "sqlite-eval";
-    const DESCRIPTION: &'static str =
-        "Separately authorized Python SQL over broker-owned durable files";
+    const DESCRIPTION: &'static str = commands::SQL_DESCRIPTION;
     const EFFECT: EffectKind = EffectKind::LocalWrite;
     const RISK: RiskLevel = RiskLevel::High;
     type Input = EvalInput;
@@ -183,20 +170,31 @@ impl Capability for SqliteEval {
                 },
             )
         })?;
-        let mut json = serde_json::to_vec(&result).map_err(|_| {
-            PythonError::new(
-                Code::new("serialization-failed"),
-                "python response could not be serialized",
-            )
-        })?;
-        json.push(b'\n');
-        out.write_all(&json).map_err(|_| {
-            PythonError::new(
-                Code::new("write-failed"),
-                "python output could not be written",
-            )
-        })
+        write_evaluation(result, out)
     }
+}
+
+fn write_evaluation(evaluation: eval::Evaluation, out: &mut Stdout) -> Result<(), PythonError> {
+    let write_error = |error| {
+        PythonError::new(
+            Code::new("write-failed"),
+            format!("python output could not be written: {error}"),
+        )
+    };
+    out.write_all(evaluation.stdout.as_bytes())
+        .map_err(write_error)?;
+    if let eval::Completion::SilentResult = evaluation.completion? {
+        const HINT: &str =
+            "nothing was printed; result is no longer returned, so use print(result)\n";
+        // The SDK's Failure path writes stderr only for nonzero exits.
+        #[cfg(target_arch = "wasm32")]
+        dekopon_provider_sdk::export_bindings::dekopon::stdio::streams::write_stderr(HINT);
+        #[cfg(not(target_arch = "wasm32"))]
+        std::io::stderr()
+            .write_all(HINT.as_bytes())
+            .map_err(write_error)?;
+    }
+    Ok(())
 }
 
 // Validation is deliberately independent of the storage handle: even an ungranted
@@ -287,20 +285,19 @@ mod tests {
             .stack_size(32 * 1024 * 1024)
             .spawn(|| {
                 let result = crate::eval::evaluate(
-                    "import dekopon_requests as r\nr.get('https://crates.io/api/v1/crates/serde')",
+                    "import dekopon_requests as r\nr.get('https://example.test/api/v1/crates/serde')",
                 );
-                assert_eq!(result["ok"], false);
-                assert_eq!(result["error"]["message"], "http not granted");
+                assert_eq!(result.completion.unwrap_err().to_string(), "RequestException: http not granted");
                 let native = dekopon_provider_sdk_testkit::Native::<crate::PythonProvider>::new()
-                    .http(dekopon_provider_sdk_testkit::HttpScript::new("crates.io", "GET", dekopon_provider_sdk::provider::Response { status: 200, headers: vec![], body: b"ok".to_vec() }));
-                let first = native.call("python.eval", &serde_json::json!({"script":"import dekopon_requests as r\nresult = r.get('https://crates.io/').status_code"}).to_string());
+                    .http(dekopon_provider_sdk_testkit::HttpScript::new("example.test", "GET", dekopon_provider_sdk::provider::Response { status: 200, headers: vec![], body: b"ok".to_vec() }));
+                let first = native.call("python.eval", &serde_json::json!({"script":"import dekopon_requests as r\nprint(r.get('https://example.test/').status_code)"}).to_string());
                 assert_eq!(first.status, 0, "{}", first.stderr);
-                assert_eq!(serde_json::from_slice::<serde_json::Value>(&first.stdout).unwrap()["result"], 200, "{:?}", first.stdout);
+                assert_eq!(first.stdout, b"200\n");
                 let pure = dekopon_provider_sdk_testkit::Native::<crate::PythonProvider>::new()
-                    .call("python.eval", &serde_json::json!({"script":"result = 1"}).to_string());
+                    .call("python.eval", &serde_json::json!({"script":"pass"}).to_string());
                 assert_eq!(pure.status, 0, "{}", pure.stderr);
-                let after = crate::eval::evaluate("import dekopon_requests as r\nr.get('https://crates.io/api/v1/crates/serde')");
-                assert_eq!(after["error"]["message"], "http not granted");
+                let after = crate::eval::evaluate("import dekopon_requests as r\nr.get('https://example.test/api/v1/crates/serde')");
+                assert_eq!(after.completion.unwrap_err().to_string(), "RequestException: http not granted");
             })
             .unwrap()
             .join()

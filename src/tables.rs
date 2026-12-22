@@ -22,7 +22,7 @@ use rustpython_vm::{PyObjectRef, PyResult, VirtualMachine, builtins::PyUtf8StrRe
 use serde_json::{Value, json};
 
 use crate::{
-    limits::RESULT_BYTES,
+    limits::SAFE_VALUE_BYTES,
     value::{py_to_safe_json, safe_json_to_py},
 };
 
@@ -215,7 +215,7 @@ fn project(columns: &[String], batches: &[RecordBatch]) -> Result<Value, String>
         }
     }
     let output = json!({"columns":columns,"rows":rows});
-    if serde_json::to_vec(&output).map_err(bounded_error)?.len() > RESULT_BYTES {
+    if serde_json::to_vec(&output).map_err(bounded_error)?.len() > SAFE_VALUE_BYTES {
         return Err("SQL result exceeds safe result bytes".into());
     }
     Ok(output)

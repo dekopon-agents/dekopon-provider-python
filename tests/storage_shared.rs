@@ -222,6 +222,31 @@ async fn call_in_namespace(
     input: Value,
     namespace: Option<ProviderId>,
 ) -> Result<Value, String> {
+    let output = invoke(registry, host, provider, capability, input, namespace).await?;
+    if output.status != 0 || !output.stderr.is_empty() {
+        return Err(format!("unexpected provider output: {output:?}"));
+    }
+    if output.stdout.is_empty() {
+        return Ok(Value::Null);
+    }
+    serde_json::from_slice(&output.stdout).map_err(|error| format!("{error}: {output:?}"))
+}
+
+#[derive(Debug)]
+struct Output {
+    status: u8,
+    stdout: Vec<u8>,
+    stderr: String,
+}
+
+async fn invoke(
+    registry: &BrokerProviderRegistry,
+    host: &StorageHost,
+    provider: &str,
+    capability: &str,
+    input: Value,
+    namespace: Option<ProviderId>,
+) -> Result<Output, String> {
     let id: InvocationId = format!(
         "shared-sql-test-{}",
         INVOCATION.fetch_add(1, Ordering::Relaxed)
@@ -289,8 +314,20 @@ async fn call_in_namespace(
         .invoke_with_storage(authorized, None, Some(grant), Default::default(), assets)
         .await;
     let bytes = captured.join().unwrap().map_err(|e| e.to_string())?;
-    invoked.map_err(|e| format!("invoke: {e}"))?;
-    serde_json::from_slice(&bytes).map_err(|e| format!("output: {e}; bytes={bytes:?}"))
+    let (status, stderr) = match invoked {
+        Ok(output) => (0, output.stderr),
+        Err(failure) => match *failure.error {
+            dekopon_broker_host::BrokerHostError::ProviderFailure { status, stderr, .. } => {
+                (status, stderr)
+            }
+            error => return Err(format!("invoke: {error}")),
+        },
+    };
+    Ok(Output {
+        status,
+        stdout: bytes,
+        stderr,
+    })
 }
 
 fn storage_set(
@@ -447,14 +484,10 @@ async fn broker_config_load_checks_local_null_invalid_and_conflicting_namespaces
     let registry = load().await.unwrap();
     let written = call_in_namespace(&registry, &host, "python", "python.sqlite-eval",
         python_script("import sqlite3\nc=sqlite3.connect()\nc.execute('CREATE TABLE local_note(v TEXT)')\nc.execute(\"INSERT INTO local_note VALUES ('provider-local')\")\nc.commit()\nc.close()"), absent.namespace.clone()).await.unwrap();
-    assert_eq!(written["ok"], true, "{written}");
+    assert_eq!(written, Value::Null, "{written}");
     let read_null = call_in_namespace(&registry, &host, "python", "python.sqlite-eval",
-        python_script("import sqlite3\nc=sqlite3.connect()\nresult=c.execute('SELECT v FROM local_note').fetchone()\nc.close()"), options(Value::Null).namespace).await.unwrap();
-    assert_eq!(
-        read_null["result"],
-        json!(["provider-local"]),
-        "{read_null}"
-    );
+        python_script("import sqlite3\nc=sqlite3.connect()\nimport json; print(json.dumps(c.execute('SELECT v FROM local_note').fetchone()))\nc.close()"), options(Value::Null).namespace).await.unwrap();
+    assert_eq!(read_null, json!(["provider-local"]), "{read_null}");
     let turso_read = call(
         &registry,
         &host,
@@ -487,11 +520,41 @@ async fn built_python_and_turso_cross_read_persisted_rows_both_directions() {
     .await
     .expect("0.47 host loads both 0.33 SDK components");
     let python = |script: &str| json!({"script":script});
+    let python_run = |capability, input| {
+        invoke(
+            &registry,
+            &host,
+            "python",
+            capability,
+            input,
+            Some("turso".parse().unwrap()),
+        )
+    };
+    for (script, stdout, stderr) in [
+        (
+            "import sqlite3; print(sqlite3.connect().execute('SELECT 42').fetchone())",
+            "(42,)\n",
+            "",
+        ),
+        (
+            "result = 1",
+            "",
+            "nothing was printed; result is no longer returned, so use print(result)\n",
+        ),
+        ("result = 1; print('x')", "x\n", ""),
+    ] {
+        let output = python_run("python.sqlite-eval", python(script))
+            .await
+            .unwrap();
+        assert_eq!(output.status, 0, "{output:?}");
+        assert_eq!(output.stdout, stdout.as_bytes());
+        assert_eq!(output.stderr, stderr);
+    }
     let turso = |statements: &[&str]| json!({"statements":statements});
     let run = |provider, capability, input| call(&registry, &host, provider, capability, input);
     let p = run("python", "python.sqlite-eval", python("import sqlite3\nc=sqlite3.connect()\nc.execute('CREATE TABLE note (id INTEGER PRIMARY KEY, body TEXT)')\nc.execute('INSERT INTO note (body) VALUES (?)', ('from python',))\nc.commit()\nc.close()"))
         .await.expect("Python creates and writes");
-    assert_eq!(p["ok"], true, "{p}");
+    assert_eq!(p, Value::Null, "{p}");
     let t = run(
         "turso",
         "turso.exec",
@@ -508,13 +571,13 @@ async fn built_python_and_turso_cross_read_persisted_rows_both_directions() {
     .await
     .expect("Turso writes");
     assert!(t["results"].is_array(), "{t}");
-    let p = run("python", "python.sqlite-eval", python("import sqlite3\nc=sqlite3.connect()\nresult=c.execute('SELECT body FROM note ORDER BY id').fetchall()\nc.close()"))
+    let p = run("python", "python.sqlite-eval", python("import sqlite3\nc=sqlite3.connect()\nimport json; print(json.dumps(c.execute('SELECT body FROM note ORDER BY id').fetchall()))\nc.close()"))
         .await.expect("Python reopens Turso WAL");
-    assert_eq!(p["result"], json!([["from python"], ["from turso"]]), "{p}");
-    let bind = run("python", "python.sqlite-eval", python("import sqlite3\nc=sqlite3.connect()\nc.execute('CREATE TABLE bindings (flag, count, ratio, label, blob, absent)')\nc.execute('INSERT INTO bindings VALUES (?,?,?,?,?,?)', (True, 7, 1.25, 'label', b'blob', None))\nc.commit()\nresult=c.execute('SELECT flag, count, ratio, label, hex(blob), absent FROM bindings').fetchone()\nc.execute('INSERT INTO bindings (label) VALUES (?)', ('rolled back',))\nc.rollback()\nresult=[result, c.execute('SELECT count(*) FROM bindings').fetchone()]\nc.close()"))
+    assert_eq!(p, json!([["from python"], ["from turso"]]), "{p}");
+    let bind = run("python", "python.sqlite-eval", python("import sqlite3\nc=sqlite3.connect()\nc.execute('CREATE TABLE bindings (flag, count, ratio, label, blob, absent)')\nc.execute('INSERT INTO bindings VALUES (?,?,?,?,?,?)', (True, 7, 1.25, 'label', b'blob', None))\nc.commit()\nrow=c.execute('SELECT flag, count, ratio, label, hex(blob), absent FROM bindings').fetchone()\nc.execute('INSERT INTO bindings (label) VALUES (?)', ('rolled back',))\nc.rollback()\nimport json; print(json.dumps([row, c.execute('SELECT count(*) FROM bindings').fetchone()]))\nc.close()"))
         .await.expect("bounded scalar binding and rollback");
     assert_eq!(
-        bind["result"],
+        bind,
         json!([[1, 7, 1.25, "label", "626C6F62", null], [1]]),
         "{bind}"
     );
@@ -523,7 +586,7 @@ async fn built_python_and_turso_cross_read_persisted_rows_both_directions() {
     for index in 0..8 {
         let p = run("python", "python.sqlite-eval", python(&format!("import sqlite3\nc=sqlite3.connect()\nc.execute('INSERT INTO note (body) VALUES (?)', ('checkpoint-{index}',))\nc.commit()\nc.close()")))
             .await.expect("checkpointed Python write");
-        assert_eq!(p["ok"], true, "{p}");
+        assert_eq!(p, Value::Null, "{p}");
     }
     let reopened = run("turso", "turso.exec", turso(&["SELECT count(*) FROM note"]))
         .await
@@ -531,18 +594,18 @@ async fn built_python_and_turso_cross_read_persisted_rows_both_directions() {
     assert_eq!(reopened["results"][0]["rows"][0][0], 10, "{reopened}");
     // The VM error and stdout must survive cleanup; the next built Turso invocation
     // must reopen successfully with no uncommitted row or stranded WAL frames.
-    let failed = run("python", "python.sqlite-eval", python("import sqlite3\nc=sqlite3.connect()\nc.execute(\"INSERT INTO note (body) VALUES ('discard after error')\")\nprint('before division')\n1/0"))
+    let failed = python_run("python.sqlite-eval", python("import sqlite3\nc=sqlite3.connect()\nc.execute(\"INSERT INTO note (body) VALUES ('discard after error')\")\nprint('before division')\n1/0"))
         .await.expect("Python exception after write");
-    assert_eq!(failed["error"]["type"], "ZeroDivisionError", "{failed}");
-    assert_eq!(failed["stdout"], "before division\n", "{failed}");
+    assert_eq!(failed.status, 1, "{failed:?}");
+    assert_eq!(failed.stderr, "ZeroDivisionError: division by zero\n");
+    assert_eq!(failed.stdout, b"before division\n");
     let after_error = run("turso", "turso.exec", turso(&["SELECT count(*) FROM note"]))
         .await
         .expect("Turso reopens after Python exception");
     assert_eq!(after_error["results"][0]["rows"][0][0], 10, "{after_error}");
-    let forgotten = run("python", "python.sqlite-eval", python("import sqlite3\nc=sqlite3.connect()\nc.execute(\"INSERT INTO note (body) VALUES ('kept commit')\")\nc.commit()\nc.execute(\"INSERT INTO note (body) VALUES ('discard at exit')\")\nresult='complete'"))
+    let forgotten = run("python", "python.sqlite-eval", python("import sqlite3\nc=sqlite3.connect()\nc.execute(\"INSERT INTO note (body) VALUES ('kept commit')\")\nc.commit()\nc.execute(\"INSERT INTO note (body) VALUES ('discard at exit')\")\nimport json; print(json.dumps('complete'))"))
         .await.expect("normal exit with forgotten commit");
-    assert_eq!(forgotten["ok"], true, "{forgotten}");
-    assert_eq!(forgotten["result"], "complete", "{forgotten}");
+    assert_eq!(forgotten, "complete", "{forgotten}");
     let after_exit = run(
         "turso",
         "turso.exec",
@@ -558,28 +621,33 @@ async fn built_python_and_turso_cross_read_persisted_rows_both_directions() {
         "{after_exit}"
     );
     assert_eq!(after_exit["results"][1]["rows"][0][0], 11, "{after_exit}");
-    let sql_subset = run("python", "python.sqlite-eval", python("import sqlite3\nc=sqlite3.connect()\nresult=c.execute('SELECT 1 -- ; comment').fetchone()\nc.close()\nc.close()"))
+    let sql_subset = run("python", "python.sqlite-eval", python("import sqlite3\nc=sqlite3.connect()\nimport json; print(json.dumps(c.execute('SELECT 1 -- ; comment').fetchone()))\nc.close()\nc.close()"))
         .await.expect("SQL parser comment and idempotent close");
-    assert_eq!(sql_subset["result"], json!([1]), "{sql_subset}");
-    let extra = run(
-        "python",
+    assert_eq!(sql_subset, json!([1]), "{sql_subset}");
+    let extra = python_run(
         "python.sqlite-eval",
         python("import sqlite3\nc=sqlite3.connect()\nc.execute('SELECT 1; SELECT 2')"),
     )
     .await
     .expect("two SQL statements refused");
-    assert_eq!(extra["error"]["type"], "ValueError", "{extra}");
-    let denied = run("python", "python.eval", python("import sqlite3"))
+    assert_eq!(extra.status, 1, "{extra:?}");
+    assert!(extra.stderr.starts_with("ValueError: "), "{extra:?}");
+    let denied = python_run("python.eval", python("import sqlite3"))
         .await
         .expect("old capability executes without SQL import");
-    assert_eq!(denied["error"]["type"], "ImportError", "{denied}");
+    assert_eq!(denied.status, 1, "{denied:?}");
+    assert!(denied.stderr.starts_with("ImportError: "), "{denied:?}");
     for invalid in [
         json!({"script":null}),
         json!({"script":"pass", "filename":"main.db"}),
         json!({"script":"pass", "unknown":1}),
     ] {
-        assert!(
-            run("python", "python.sqlite-eval", invalid).await.is_err(),
+        assert_eq!(
+            python_run("python.sqlite-eval", invalid)
+                .await
+                .unwrap()
+                .status,
+            2,
             "unknown/null input must refuse"
         );
     }
@@ -591,10 +659,11 @@ async fn built_python_and_turso_cross_read_persisted_rows_both_directions() {
         ("memory", "':memory:'"),
     ] {
         let before = namespace_objects(&host, &storage_root);
-        let p = run("python", "python.sqlite-eval", python(&format!(
+        let p = python_run("python.sqlite-eval", python(&format!(
             "import sqlite3\nc=sqlite3.connect({arg})\nc.execute('CREATE TABLE refused_{name}(v)')\nc.execute(\"INSERT INTO note (body) VALUES ('refused')\")\nc.commit()",
         ))).await.unwrap();
-        assert_eq!(p["error"]["type"], "TypeError", "{name}: {p}");
+        assert_eq!(p.status, 1, "{p:?}");
+        assert!(p.stderr.starts_with("TypeError: "), "{p:?}");
         assert_eq!(
             namespace_objects(&host, &storage_root),
             before,
@@ -620,10 +689,14 @@ async fn built_python_and_turso_cross_read_persisted_rows_both_directions() {
         );
     }
     let before = namespace_objects(&host, &storage_root);
-    let closed = run("python", "python.sqlite-eval", python(
+    let closed = python_run("python.sqlite-eval", python(
         "import sqlite3\nc=sqlite3.connect()\nc.close()\nc.execute('CREATE TABLE refused_closed(v)')\nc.execute(\"INSERT INTO note (body) VALUES ('refused')\")",
     )).await.unwrap();
-    assert_eq!(closed["error"]["type"], "ProgrammingError", "{closed}");
+    assert_eq!(closed.status, 1, "{closed:?}");
+    assert!(
+        closed.stderr.starts_with("ProgrammingError: "),
+        "{closed:?}"
+    );
     assert_eq!(
         namespace_objects(&host, &storage_root),
         before,
@@ -646,14 +719,13 @@ async fn built_python_and_turso_cross_read_persisted_rows_both_directions() {
         "c.execute('SELECT 1; SELECT 2')",
         "c.execute('SELECT ?', (object(),))",
     ] {
-        let p = run(
-            "python",
+        let p = python_run(
             "python.sqlite-eval",
             python(&format!("import sqlite3\nc=sqlite3.connect()\n{script}")),
         )
         .await
         .unwrap();
-        assert_eq!(p["ok"], false, "{script}: {p}");
+        assert_eq!(p.status, 1, "{script}: {p:?}");
     }
 }
 
@@ -672,7 +744,7 @@ async fn sqlite_eval_supports_broker_entropy_utc_datetime_and_statistics() {
     )
     .await
     .unwrap();
-    let script = "import random, secrets, datetime as d, statistics as s\nresult=[str(random.getrandbits(64)), secrets.token_bytes(16).hex(), d.datetime.now(d.UTC).timestamp(), s.mean([1,2,3,4]), s.median([4,1,3,2])]";
+    let script = "import random, secrets, datetime as d, statistics as s\nimport json; print(json.dumps([str(random.getrandbits(64)), secrets.token_bytes(16).hex(), d.datetime.now(d.UTC).timestamp(), s.mean([1,2,3,4]), s.median([4,1,3,2])]))";
     let before = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -699,11 +771,9 @@ async fn sqlite_eval_supports_broker_entropy_utc_datetime_and_statistics() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs_f64();
-    assert_eq!(first["ok"], true, "{first}");
-    assert_eq!(second["ok"], true, "{second}");
-    assert_ne!(first["result"][0], second["result"][0]);
-    assert_ne!(first["result"][1], second["result"][1]);
-    for result in [&first["result"], &second["result"]] {
+    assert_ne!(first[0], second[0]);
+    assert_ne!(first[1], second[1]);
+    for result in [&first, &second] {
         assert!(
             (before..=after).contains(&result[2].as_f64().unwrap()),
             "{result}"
@@ -711,7 +781,7 @@ async fn sqlite_eval_supports_broker_entropy_utc_datetime_and_statistics() {
         assert_eq!(result[3], 2.5);
         assert_eq!(result[4], 2.5);
     }
-    let seeded = json!({"script": "import random\nrandom.seed(7)\nresult=[str(random.getrandbits(64)),random.random()]"});
+    let seeded = json!({"script": "import random\nrandom.seed(7)\nimport json; print(json.dumps([str(random.getrandbits(64)),random.random()]))"});
     let first = call(
         &registry,
         &host,
@@ -724,9 +794,7 @@ async fn sqlite_eval_supports_broker_entropy_utc_datetime_and_statistics() {
     let second = call(&registry, &host, "python", "python.sqlite-eval", seeded)
         .await
         .unwrap();
-    assert_eq!(first["ok"], true, "{first}");
-    assert_eq!(second["ok"], true, "{second}");
-    assert_eq!(first["result"], second["result"]);
+    assert_eq!(first, second);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -772,8 +840,8 @@ async fn executemany_writes_all_or_nothing_and_turso_reads_the_rows() {
         .unwrap();
         t["results"][0]["rows"][0].clone()
     };
-    let created = python("c.execute('CREATE TABLE mac_check (n INTEGER, square INTEGER)')\nc.executemany('INSERT INTO mac_check VALUES (?, ?)', [(n, n * n) for n in range(1, 6)])\nc.commit()\nresult=c.execute('SELECT count(*), sum(square) FROM mac_check').fetchone()").await;
-    assert_eq!(created["result"], json!([5, 55]), "{created}");
+    let created = python("c.execute('CREATE TABLE mac_check (n INTEGER, square INTEGER)')\nc.executemany('INSERT INTO mac_check VALUES (?, ?)', [(n, n * n) for n in range(1, 6)])\nc.commit()\nimport json; print(json.dumps(c.execute('SELECT count(*), sum(square) FROM mac_check').fetchone()))").await;
+    assert_eq!(created, json!([5, 55]), "{created}");
     let t = call(
         &registry,
         &host,
@@ -785,12 +853,12 @@ async fn executemany_writes_all_or_nothing_and_turso_reads_the_rows() {
     .unwrap();
     assert!(t["results"].is_array(), "{t}");
     let back =
-        python("result=c.execute('SELECT count(*), sum(square) FROM mac_check').fetchone()").await;
-    assert_eq!(back["result"], json!([6, 91]), "{back}");
+        python("import json; print(json.dumps(c.execute('SELECT count(*), sum(square) FROM mac_check').fetchone()))").await;
+    assert_eq!(back, json!([6, 91]), "{back}");
     // The script catches each refusal and commits, so an unchanged table proves nothing was written.
     let refuse = |sql: &str, rows: &str| {
         python(&format!(
-            "try:\n    c.executemany({sql:?}, {rows})\nexcept Exception as e:\n    result=type(e).__name__\nelse:\n    result='no error'\nc.commit()"
+            "try:\n    c.executemany({sql:?}, {rows})\nexcept Exception as e:\n    import json; print(json.dumps(type(e).__name__))\nelse:\n    import json; print(json.dumps('no error'))\nc.commit()"
         ))
     };
     for (name, rows, error) in [
@@ -801,31 +869,31 @@ async fn executemany_writes_all_or_nothing_and_turso_reads_the_rows() {
         ("over the cap", "[(n, n) for n in range(257)]", "ValueError"),
     ] {
         let p = refuse("INSERT INTO mac_check VALUES (?, ?)", rows).await;
-        assert_eq!(p["result"], error, "{name}: {p}");
+        assert_eq!(p, error, "{name}: {p}");
         assert_eq!(count().await, json!([6, 91]), "{name} wrote rows");
     }
     let p = refuse("INSERT INTO mac_check VALUES (?, ?)", "[]").await;
-    assert_eq!(p["result"], "no error", "{p}");
+    assert_eq!(p, "no error", "{p}");
     assert_eq!(count().await, json!([6, 91]));
     let p = refuse(
         "-- batch\n/* of one */ INSERT INTO mac_check VALUES (?, ?)",
         "[(7, 49)]",
     )
     .await;
-    assert_eq!(p["result"], "no error", "{p}");
+    assert_eq!(p, "no error", "{p}");
     assert_eq!(count().await, json!([7, 140]));
     let p = refuse("/* only a comment */", "[]").await;
-    assert_eq!(p["result"], "ValueError", "{p}");
+    assert_eq!(p, "ValueError", "{p}");
     let at_cap = python("c.executemany('INSERT INTO mac_check VALUES (?, ?)', [(n, 0) for n in range(100, 356)])\nc.commit()").await;
-    assert_eq!(at_cap["ok"], true, "{at_cap}");
+    assert_eq!(at_cap, Value::Null, "{at_cap}");
     assert_eq!(count().await, json!([263, 140]));
-    let p = python("c.execute('CREATE TABLE uniq (k INTEGER PRIMARY KEY)')\nc.execute('INSERT INTO uniq VALUES (1)')\ntry:\n    c.executemany('INSERT INTO uniq VALUES (?)', [(2,), (3,), (2,)])\nexcept ValueError:\n    pass\nresult=c.execute('SELECT k FROM uniq ORDER BY k').fetchall()\nc.commit()").await;
-    assert_eq!(p["result"], json!([[1]]), "{p}");
-    let p = python("c.execute('CREATE TABLE keep (n INTEGER PRIMARY KEY)')\nc.commit()\nc.execute('INSERT INTO keep VALUES (99)')\ntry:\n    c.executemany('INSERT INTO keep VALUES (?)', [(1,), (1,)])\nexcept ValueError:\n    pass\nresult=c.execute('SELECT n FROM keep ORDER BY n').fetchall()\nc.commit()").await;
-    assert_eq!(p["result"], json!([[99]]), "{p}");
-    let p = python("c.execute('INSERT INTO keep VALUES (98)')\ntry:\n    c.executemany('INSERT OR ROLLBACK INTO keep VALUES (?)', [(1,), (1,)])\nexcept ValueError as e:\n    message=str(e)\nresult=[message, c.execute('SELECT n FROM keep ORDER BY n').fetchall()]").await;
+    let p = python("c.execute('CREATE TABLE uniq (k INTEGER PRIMARY KEY)')\nc.execute('INSERT INTO uniq VALUES (1)')\ntry:\n    c.executemany('INSERT INTO uniq VALUES (?)', [(2,), (3,), (2,)])\nexcept ValueError:\n    pass\nimport json; print(json.dumps(c.execute('SELECT k FROM uniq ORDER BY k').fetchall()))\nc.commit()").await;
+    assert_eq!(p, json!([[1]]), "{p}");
+    let p = python("c.execute('CREATE TABLE keep (n INTEGER PRIMARY KEY)')\nc.commit()\nc.execute('INSERT INTO keep VALUES (99)')\ntry:\n    c.executemany('INSERT INTO keep VALUES (?)', [(1,), (1,)])\nexcept ValueError:\n    pass\nimport json; print(json.dumps(c.execute('SELECT n FROM keep ORDER BY n').fetchall()))\nc.commit()").await;
+    assert_eq!(p, json!([[99]]), "{p}");
+    let p = python("c.execute('INSERT INTO keep VALUES (98)')\ntry:\n    c.executemany('INSERT OR ROLLBACK INTO keep VALUES (?)', [(1,), (1,)])\nexcept ValueError as e:\n    message=str(e)\nimport json; print(json.dumps([message, c.execute('SELECT n FROM keep ORDER BY n').fetchall()]))").await;
     assert_eq!(
-        p["result"],
+        p,
         json!([
             "executemany failed and the engine rolled back the whole transaction: earlier pending writes were lost",
             [[99]]
@@ -833,7 +901,7 @@ async fn executemany_writes_all_or_nothing_and_turso_reads_the_rows() {
         "{p}"
     );
     let p = python("c.execute('CREATE TABLE empty_t (n INTEGER)')\nc.commit()").await;
-    assert_eq!(p["ok"], true, "{p}");
+    assert_eq!(p, Value::Null, "{p}");
     for (name, sql, rows) in [
         (
             "insert returning",
@@ -848,7 +916,7 @@ async fn executemany_writes_all_or_nothing_and_turso_reads_the_rows() {
         ("select", "SELECT ?", "[(1,)]"),
     ] {
         let p = refuse(sql, rows).await;
-        assert_eq!(p["result"], "ValueError", "{name}: {p}");
+        assert_eq!(p, "ValueError", "{name}: {p}");
     }
     let t = call(
         &registry,
@@ -861,7 +929,7 @@ async fn executemany_writes_all_or_nothing_and_turso_reads_the_rows() {
     .unwrap();
     assert_eq!(t["results"][0]["rows"][0][0], 1, "{t}");
     let p = python("c.execute('CREATE TABLE pending_t (n INTEGER)')\nc.commit()\nc.execute('/* write */ INSERT INTO pending_t VALUES (1)')").await;
-    assert_eq!(p["ok"], true, "{p}");
+    assert_eq!(p, Value::Null, "{p}");
     let t = call(
         &registry,
         &host,

@@ -23,11 +23,11 @@ fn both_toolkit_workloads_pass_at_64_or_128_mib_per_memory() {
     for (name, script) in [
         (
             "join-window",
-            "import dekopon_tables as t\nresult=t.query('SELECT p.grp, SUM(s.score) AS total, ROW_NUMBER() OVER (ORDER BY SUM(s.score) DESC) AS rank FROM people p JOIN scores s ON p.id = s.id GROUP BY p.grp ORDER BY total DESC', {'people':[{'id':1,'grp':'a'},{'id':2,'grp':'a'},{'id':3,'grp':'b'}], 'scores':[{'id':1,'score':10},{'id':2,'score':20},{'id':3,'score':30}]})",
+            "import dekopon_tables as t\nimport json; print(json.dumps(t.query('SELECT p.grp, SUM(s.score) AS total, ROW_NUMBER() OVER (ORDER BY SUM(s.score) DESC) AS rank FROM people p JOIN scores s ON p.id = s.id GROUP BY p.grp ORDER BY total DESC', {'people':[{'id':1,'grp':'a'},{'id':2,'grp':'a'},{'id':3,'grp':'b'}], 'scores':[{'id':1,'score':10},{'id':2,'score':20},{'id':3,'score':30}]})))",
         ),
         (
             "numeric",
-            "import dekopon_numeric as n\nresult={'sum':n.vector_add([1.,2.],[3.,4.]),'dot':n.dot((1.,2.),(3.,4.)),'product':n.matrix_multiply([[1.,2.],[3.,4.]],[[1.,0.],[0.,1.]]),'means':n.column_means([[1.,2.],[3.,4.]]),'cdf':n.normal_cdf(0.,0.,1.),'prediction':n.linear_regression([[1.,1.],[2.,1.],[3.,1.],[4.,1.]],[3.,5.,7.,9.]),'labels':n.kmeans([[0.,0.],[0.,1.],[10.,10.],[10.,11.]],2,42)}",
+            "import dekopon_numeric as n\nimport json; print(json.dumps({'sum':n.vector_add([1.,2.],[3.,4.]),'dot':n.dot((1.,2.),(3.,4.)),'product':n.matrix_multiply([[1.,2.],[3.,4.]],[[1.,0.],[0.,1.]]),'means':n.column_means([[1.,2.],[3.,4.]]),'cdf':n.normal_cdf(0.,0.,1.),'prediction':n.linear_regression([[1.,1.],[2.,1.],[3.,1.],[4.,1.]],[3.,5.,7.,9.]),'labels':n.kmeans([[0.,0.],[0.,1.],[10.,10.],[10.,11.]],2,42)}))",
         ),
     ] {
         let mut succeeded = false;
@@ -39,14 +39,13 @@ fn both_toolkit_workloads_pass_at_64_or_128_mib_per_memory() {
                 Ok(output) if output.status == 0 => {
                     match serde_json::from_slice::<Value>(&output.stdout) {
                         Ok(data) => {
-                            let valid = data["ok"] == true
-                                && match name {
-                                    "join-window" => data["result"]["rows"]
-                                        .as_array()
-                                        .is_some_and(|rows| rows.len() == 2),
-                                    "numeric" => data["result"]["dot"] == 11.0,
-                                    _ => unreachable!(),
-                                };
+                            let valid = match name {
+                                "join-window" => {
+                                    data["rows"].as_array().is_some_and(|rows| rows.len() == 2)
+                                }
+                                "numeric" => data["dot"] == 11.0,
+                                _ => unreachable!(),
+                            };
                             if !valid {
                                 eprintln!("{name} {memory_mib} MiB: unexpected result: {data}");
                             }

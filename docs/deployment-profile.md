@@ -68,8 +68,8 @@ DEKOPON_PROVIDER_COMPONENT=$PWD/python-provider.wasm cargo test -p dekopon-pytho
 
 Both workloads passed at 64 MiB; 128 MiB was not run because the fallback condition did not
 occur. These outcomes are evidence for choosing host limits; they do not change any broker
-configuration or cut the toolkit. Host fuel, epoch deadline and memory traps remain host errors,
-not guest JSON failures. The legacy v0.6.3 suites still cover small scripts, HTTP grants, sandbox
+configuration or cut the toolkit. Host fuel, epoch deadline and memory traps remain host errors.
+The legacy v0.6.3 suites still cover small scripts, HTTP grants, sandbox
 restrictions, fuel and deadline refusal under their own test settings.
 
 ## Admission and process memory

@@ -25,7 +25,7 @@ fn infinite_loop_and_backtracking_regex_cannot_outlive_host_deadline() {
     // interpreter init alone can exceed on a slow runner; only the compiled registry matters here.
     match Harness::<PythonProvider>::get(component())
         .host_limits(limits.clone())
-        .call("python.eval", json!({"script":"result = 0"}))
+        .call("python.eval", json!({"script":"pass"}))
     {
         Ok(warm) => assert_eq!(warm.status, 0, "{warm:?}"),
         Err(HarnessError::Invocation(failure))
@@ -34,7 +34,7 @@ fn infinite_loop_and_backtracking_regex_cannot_outlive_host_deadline() {
     }
     for script in [
         "while True:\n    pass",
-        "import re\nresult = bool(re.search('(a+)+$', 'a' * 20000 + '!'))",
+        "import re\nprint(bool(re.search('(a+)+$', 'a' * 20000 + '!')))",
     ] {
         let start = Instant::now();
         let outcome = Harness::<PythonProvider>::get(component())

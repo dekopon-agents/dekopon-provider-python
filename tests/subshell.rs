@@ -8,10 +8,10 @@ const STDOUT_BYTES: usize = 65_536;
 const PIPELINE: &str = "gh pr list -R dekopon-agents/dekopon | rg x";
 
 fn program(body: &str) -> Value {
-    json!({"script": format!("import dekopon_subshell as s\n{body}")})
+    json!({"script": format!("import json, dekopon_subshell as s\n{body}")})
 }
 
-const ENVELOPE: &str = "result = {'returncode': r.returncode, 'stdout': r.stdout, 'stderr': r.stderr, 'truncated': r.truncated}";
+const FIELDS: &str = "fields = {'returncode': r.returncode, 'stdout': r.stdout, 'stderr': r.stderr, 'truncated': r.truncated}";
 
 fn child(status: u8, stdout: &[u8]) -> ChildScript {
     ChildScript {
@@ -41,6 +41,12 @@ fn native(native: &Native<PythonProvider>, body: &str) -> Value {
     answer(&output.stdout)
 }
 
+fn failure(native: &Native<PythonProvider>, body: &str) -> String {
+    let output = native.call("python.eval", &program(body).to_string());
+    assert_eq!(output.status, 1, "{body}: {}", output.stderr);
+    output.stderr
+}
+
 #[test]
 fn run_returns_completed_run_with_child_status_and_stdout() {
     on_big_stack(|| {
@@ -50,11 +56,11 @@ fn run_returns_completed_run_with_child_status_and_stdout() {
         let ok = native(
             &local,
             &format!(
-                "r = s.run({PIPELINE:?})\n{ENVELOPE}\nr = s.run({PIPELINE:?})\nresult = [result, r.returncode, r.stdout]"
+                "r = s.run({PIPELINE:?})\n{FIELDS}\nr = s.run({PIPELINE:?})\nprint(json.dumps([fields, r.returncode, r.stdout]))"
             ),
         );
         assert_eq!(
-            ok["result"],
+            ok,
             json!([{"returncode": 0, "stdout": "fix x\n", "stderr": "", "truncated": false}, 3, ""]),
             "{ok}"
         );
@@ -74,11 +80,11 @@ fn child_stdout_is_capped_on_a_utf8_boundary_and_flagged() {
         let output = native(
             &local,
             &format!(
-                "r = s.run({PIPELINE:?})\nq = s.run({PIPELINE:?})\nresult = [len(r.stdout.encode()), r.truncated, len(q.stdout), q.truncated]"
+                "r = s.run({PIPELINE:?})\nq = s.run({PIPELINE:?})\nprint(json.dumps([len(r.stdout.encode()), r.truncated, len(q.stdout), q.truncated]))"
             ),
         );
         assert_eq!(
-            output["result"],
+            output,
             json!([STDOUT_BYTES, true, STDOUT_BYTES, false]),
             "{output}"
         );
@@ -95,21 +101,21 @@ fn stdin_is_none_by_default_and_inherit_hands_over_the_rest() {
         let output = native(
             &local,
             &format!(
-                "s.run({PIPELINE:?}, stdin=None)\ns.run({PIPELINE:?}, stdin=s.INHERIT)\nresult = 1"
+                "s.run({PIPELINE:?}, stdin=None)\ns.run({PIPELINE:?}, stdin=s.INHERIT)\nprint(1)"
             ),
         );
-        assert_eq!(output["ok"], true, "{output}");
+        assert_eq!(output, 1);
         let children = local.children();
         assert_eq!(children[0].stdin, ChildInput::None);
         assert_eq!(
             children[1].stdin,
             ChildInput::Inherit(b"piped rows\n".to_vec())
         );
-        let refused = native(
+        let refused = failure(
             &Native::<PythonProvider>::new(),
             &format!("s.run({PIPELINE:?}, stdin=b'data')"),
         );
-        assert_eq!(refused["error"]["type"], "TypeError", "{refused}");
+        assert!(refused.starts_with("TypeError: "), "{refused}");
     });
 }
 
@@ -117,30 +123,28 @@ fn stdin_is_none_by_default_and_inherit_hands_over_the_rest() {
 fn subshell_errors_and_closed_imports() {
     on_big_stack(|| {
         let local = Native::<PythonProvider>::new();
-        let refused = native(&local, "s.run('x' * 65537)");
-        assert_eq!(refused["error"]["type"], "SubshellError", "{refused}");
-        assert_eq!(
-            refused["error"]["message"],
-            "script exceeds 65536 UTF-8 bytes"
-        );
-        let bad_input = native(&local, &format!("s.run({PIPELINE:?}, input=b'data')"));
-        assert_eq!(bad_input["error"]["type"], "TypeError", "{bad_input}");
+        let refused = failure(&local, "s.run('x' * 65537)");
+        assert_eq!(refused, "SubshellError: script exceeds 65536 UTF-8 bytes\n");
+        let bad_input = failure(&local, &format!("s.run({PIPELINE:?}, input=b'data')"));
+        assert!(bad_input.starts_with("TypeError: "), "{bad_input}");
         for module in ["subprocess", "os", "sys", "socket", "ctypes"] {
-            let denied = native(&local, &format!("import {module}"));
-            assert_eq!(denied["ok"], false, "{module}: {denied}");
-            assert_eq!(denied["error"]["type"], "ImportError", "{module}: {denied}");
+            let denied = failure(&local, &format!("import {module}"));
+            assert!(denied.starts_with("ImportError: "), "{module}: {denied}");
         }
         assert!(local.children().is_empty());
     });
 }
 
 #[test]
-fn offline_pipeline_fixture_returns_bounded_envelope() {
+fn offline_pipeline_fixture_prints_child_fields() {
     on_big_stack(|| {
         let local = Native::<PythonProvider>::new().child(child(0, b"x #123 fix\n"));
-        let output = native(&local, &format!("r = s.run({PIPELINE:?})\n{ENVELOPE}"));
+        let output = native(
+            &local,
+            &format!("r = s.run({PIPELINE:?})\n{FIELDS}\nprint(json.dumps(fields))"),
+        );
         assert_eq!(
-            output["result"],
+            output,
             json!({"returncode": 0, "stdout": "x #123 fix\n", "stderr": "", "truncated": false})
         );
         assert_eq!(local.children()[0].script, PIPELINE);
@@ -154,7 +158,7 @@ fn component_and_native_subshell_agree() {
         .into();
     on_big_stack(move || {
         let body = format!(
-            "r = s.run({PIPELINE:?}, stdin=s.INHERIT)\n{ENVELOPE}\nq = s.run({PIPELINE:?})\nresult['big'] = [len(q.stdout), q.truncated]"
+            "r = s.run({PIPELINE:?}, stdin=s.INHERIT)\n{FIELDS}\nq = s.run({PIPELINE:?})\nfields['big'] = [len(q.stdout), q.truncated]\nprint(json.dumps(fields))"
         );
         let real = Harness::<PythonProvider>::get(&component)
             .stdin(b"rows\n".to_vec())
@@ -170,7 +174,7 @@ fn component_and_native_subshell_agree() {
         let native_output = native(&local, &body);
         assert_eq!(answer(&real.stdout), native_output);
         assert_eq!(
-            native_output["result"],
+            native_output,
             json!({"returncode": 1, "stdout": "x\n", "stderr": "", "truncated": false, "big": [STDOUT_BYTES, true]}),
             "{native_output}"
         );
@@ -181,4 +185,35 @@ fn component_and_native_subshell_agree() {
         );
         assert_eq!(real.children[1].stdin, ChildInput::None);
     });
+}
+
+#[test]
+fn subshell_reports_the_failing_python_components_status_and_text() {
+    let component = PathBuf::from(std::env::var_os("DEKOPON_PROVIDER_COMPONENT").unwrap());
+    let code = "print('x'); raise ValueError('bad')";
+    let child = Harness::<PythonProvider>::get(&component)
+        .call("python.eval", json!({"script":code}))
+        .unwrap();
+    // The testkit scripts the spawn import. Feed it the component's actual streams and status.
+    let script = format!("python -c \"{code}\"");
+    let parent = Harness::<PythonProvider>::get(&component)
+        .child(ChildScript {
+            script: script.clone(),
+            status: child.status,
+            stdout: child.stdout,
+            stderr: child.stderr,
+            ..ChildScript::default()
+        })
+        .call(
+            "python.eval",
+            program(&format!(
+                "r = s.run({script:?})\nprint(json.dumps([r.returncode, r.stdout, r.stderr]))"
+            )),
+        )
+        .unwrap();
+    assert_eq!(parent.status, 0, "{}", parent.stderr);
+    assert_eq!(
+        answer(&parent.stdout),
+        json!([1, "x\n", "ValueError: bad\n"])
+    );
 }

@@ -18,9 +18,6 @@ child the rest of this invocation's stdin; do not read parent stdin afterwards.
 Non-empty child stdout ends in a newline; child stderr is empty in core 0.33;
 a child panic returns status 70, and nonzero status is returned, not raised.
 No input= bytes or OS subprocess is available.
-Script: at most 65,536 UTF-8 bytes. print() is bounded to 65,536 bytes.
-Assign a safe JSON-shaped value to result. Runtime output is bounded JSON with
-ok/stdout/stdoutTruncated/result (or error), not an OS exit status.
 `random` and `secrets` draw from the broker's OS entropy. No hashlib, hmac or ssl: do cryptography with credentials in a provider, not a script. Anything a script prints reaches the model and the trace.";
 #[cfg(not(feature = "http"))]
 const AFTER_HELP: &str = "Proposes python.eval; python sql proposes python.sqlite-eval with sqlite3.connect() (pathless). Imports random, secrets, datetime (UTC; no strptime), statistics, json, re, yaml, time (wall/monotonic; UTC gmtime/localtime/strftime/struct_time), math, collections, itertools, functools, decimal, fractions, csv, io (memory only), base64, and dekopon_numeric; no filesystem or network authority.
@@ -31,14 +28,40 @@ const TABLES_HELP: &str = "dekopon_tables is available for bounded in-memory SQL
 #[cfg(not(feature = "tables"))]
 const TABLES_HELP: &str = "dekopon_tables is not built into this component.";
 
+macro_rules! describe {
+    ($modules:literal) => {
+        concat!(
+            $modules,
+            ". Use print() for plain stdout (65,536 bytes, then a truncation notice). ",
+            "Uncaught errors keep earlier output, write TypeName: message to stderr and exit 1."
+        )
+    };
+}
+
+pub(crate) const SQL_DESCRIPTION: &str =
+    describe!("Separately authorized Python SQL over broker-owned durable files");
+
+const OUTPUT_HELP: &str =
+    "Use print() for plain stdout. Scripts and printed text each allow 65,536 UTF-8 bytes.
+Long output ends with a truncation notice. Uncaught errors keep earlier output,
+write one line (TypeName: message) to stderr and exit 1.";
+
 #[cfg(all(feature = "http", feature = "tables"))]
-pub(crate) const CAPABILITY_DESCRIPTION: &str = "Evaluate bounded Python with in-memory dekopon_tables SQL, dekopon_numeric, invocation time, UTC datetime, statistics, broker-entropy random and secrets, broker-granted dekopon_requests GET/HEAD and dekopon_subshell child scripts; assign output to result";
+pub(crate) const CAPABILITY_DESCRIPTION: &str = describe!(
+    "Evaluate bounded Python with in-memory dekopon_tables SQL, dekopon_numeric, invocation time, UTC datetime, statistics, broker-entropy random and secrets, broker-granted dekopon_requests GET/HEAD and dekopon_subshell child scripts"
+);
 #[cfg(all(feature = "http", not(feature = "tables")))]
-pub(crate) const CAPABILITY_DESCRIPTION: &str = "Evaluate bounded Python with dekopon_numeric, invocation time, UTC datetime, statistics, broker-entropy random and secrets, broker-granted dekopon_requests GET/HEAD and dekopon_subshell child scripts; assign output to result";
+pub(crate) const CAPABILITY_DESCRIPTION: &str = describe!(
+    "Evaluate bounded Python with dekopon_numeric, invocation time, UTC datetime, statistics, broker-entropy random and secrets, broker-granted dekopon_requests GET/HEAD and dekopon_subshell child scripts"
+);
 #[cfg(all(not(feature = "http"), feature = "tables"))]
-pub(crate) const CAPABILITY_DESCRIPTION: &str = "Evaluate bounded Python with in-memory dekopon_tables SQL, dekopon_numeric and invocation time, UTC datetime, statistics, broker-entropy random and secrets; assign output to result";
+pub(crate) const CAPABILITY_DESCRIPTION: &str = describe!(
+    "Evaluate bounded Python with in-memory dekopon_tables SQL, dekopon_numeric and invocation time, UTC datetime, statistics, broker-entropy random and secrets"
+);
 #[cfg(all(not(feature = "http"), not(feature = "tables")))]
-pub(crate) const CAPABILITY_DESCRIPTION: &str = "Evaluate bounded Python with dekopon_numeric and invocation time, UTC datetime, statistics, broker-entropy random and secrets; assign output to result";
+pub(crate) const CAPABILITY_DESCRIPTION: &str = describe!(
+    "Evaluate bounded Python with dekopon_numeric and invocation time, UTC datetime, statistics, broker-entropy random and secrets"
+);
 
 #[cfg(not(feature = "http"))]
 pub(crate) const ABOUT: &str =
@@ -53,7 +76,7 @@ pub(crate) const ABOUT: &str =
     version,
     about = ABOUT,
     override_usage = "python -c <CODE>\n       python - <<'EOF'\n       python <<'EOF'\n       python sql -c <CODE>",
-    after_help = format!("{AFTER_HELP}\n{TABLES_HELP}"),
+    after_help = format!("{OUTPUT_HELP}\nExample: python -c 'print(6 * 7)'\n\n{AFTER_HELP}\n{TABLES_HELP}"),
     args_conflicts_with_subcommands = true,
     group = clap::ArgGroup::new("script").args(["code", "piped"]),
 )]
@@ -73,7 +96,7 @@ pub struct Python {
 enum PythonCommand {
     /// Persistent SQL (requires python.sqlite-eval)
     #[command(
-        after_help = "sqlite3 subset: connect() is pathless; execute(sql, tuple) runs one statement; executemany(sql, list of tuples) runs one INSERT/UPDATE/DELETE/REPLACE per tuple, at most 256 tuples, all or nothing; fetchone()/fetchall() return at most 256 rows / 128 KiB per statement; commit(), rollback(), close() manage pending writes. dekopon_requests and dekopon_subshell import when built but calls raise 'http not granted' / 'spawn not granted' under this capability."
+        after_help = format!("{OUTPUT_HELP}\nExample: python sql -c 'import sqlite3; print(sqlite3.connect().execute(\"SELECT 42\").fetchone())'\n\nsqlite3 subset: connect() is pathless; execute(sql, tuple) runs one statement; executemany(sql, list of tuples) runs one INSERT/UPDATE/DELETE/REPLACE per tuple, at most 256 tuples, all or nothing; fetchone()/fetchall() return at most 256 rows / 128 KiB per statement; commit(), rollback(), close() manage pending writes. dekopon_requests and dekopon_subshell import when built but calls raise 'http not granted' / 'spawn not granted' under this capability.")
     )]
     Sql {
         /// Run CODE as the SQL-capable Python script
@@ -154,8 +177,8 @@ mod tests {
         );
         assert_eq!(proposed(&[], true), proposed(&["-"], true));
         assert_eq!(
-            proposed(&["-c", "result = 42"], true),
-            json!({"script":"result = 42"})
+            proposed(&["-c", "print(42)"], true),
+            json!({"script":"print(42)"})
         );
         assert_eq!(proposed(&["-c", "-1"], true), json!({"script":"-1"}));
         let CommandRunOutcome::Proposed {
@@ -182,7 +205,7 @@ mod tests {
             &["script.py"],
             &["-c", "x", "-"],
             &["sql", "file.py"],
-            &["-c", "x", "sql", "-c", "result=1"],
+            &["-c", "x", "sql", "-c", "print(1)"],
         ] {
             assert!(
                 matches!(
@@ -261,6 +284,26 @@ mod tests {
             assert!(stdout.contains(module));
         }
         let description = <crate::Eval as provider::Capability>::DESCRIPTION;
+        for text in [
+            &stdout[..],
+            &sql_help,
+            description,
+            <crate::SqliteEval as provider::Capability>::DESCRIPTION,
+        ] {
+            for phrase in [
+                "print()",
+                "plain stdout",
+                "65,536",
+                "truncation notice",
+                "TypeName: message",
+                "stderr",
+                "exit 1",
+            ] {
+                assert!(text.contains(phrase), "{phrase}: {text}");
+            }
+        }
+        assert!(stdout.contains("python -c 'print(6 * 7)'"));
+        assert!(sql_help.contains("python sql -c 'import sqlite3; print("));
         for phrase in [
             "dekopon_numeric",
             "invocation time, UTC datetime, statistics, broker-entropy random and secrets",
