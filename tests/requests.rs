@@ -24,7 +24,7 @@ fn script() -> HttpScript {
     )
 }
 fn program(origin: &str) -> Value {
-    json!({"script":format!("import dekopon_requests as requests\nr = requests.get({:?})\nresult = [r.status_code, r.json()['crate']['name'], r.json()['crate']['max_version']]", format!("{origin}/api/v1/crates/serde"))})
+    json!({"script":format!("import dekopon_requests as requests\nr = requests.get({:?})\nimport json; print(json.dumps([r.status_code, r.json()['crate']['name'], r.json()['crate']['max_version']]))", format!("{origin}/api/v1/crates/serde"))})
 }
 fn result(bytes: &[u8]) -> Value {
     serde_json::from_slice(bytes).expect("bounded JSON")
@@ -42,10 +42,7 @@ fn deployed_crates_io_get_uses_authorized_http_in_real_component_and_native() {
                 .call("python.eval", program(&origin))
                 .expect("authorized component call");
             assert_eq!(actual.status, 0, "{}", actual.stderr);
-            assert_eq!(
-                result(&actual.stdout)["result"],
-                json!([200, "serde", "1.0.229"])
-            );
+            assert_eq!(result(&actual.stdout), json!([200, "serde", "1.0.229"]));
             let native = Native::<PythonProvider>::new().http(script());
             let local = native.call("python.eval", &program("https://crates.io").to_string());
             assert_eq!(local.status, 0, "{}", local.stderr);
@@ -79,15 +76,13 @@ fn broker_denies_without_http_grant_and_next_invocation_remains_isolated() {
             let native = Native::<PythonProvider>::new().http(script());
             let first = native.call("python.eval", &program("https://crates.io").to_string());
             assert_eq!(first.status, 0, "{}", first.stderr);
-            assert_eq!(result(&first.stdout)["ok"], true);
+            assert_eq!(result(&first.stdout), json!([200, "serde", "1.0.229"]));
             // A separate VM cannot reuse the prior invocation's HTTP grant. The new invocation
             // has its own handle, but without a broker grant its request is denied.
             let no_grant = Native::<PythonProvider>::new();
             let denied = no_grant.call("python.eval", &program("https://crates.io").to_string());
-            assert_eq!(denied.status, 0, "{}", denied.stderr);
-            assert_eq!(result(&denied.stdout)["ok"], false);
-            assert_eq!(result(&denied.stdout)["error"]["kind"], "runtime");
-            assert_eq!(result(&denied.stdout)["error"]["message"], "denied");
+            assert_eq!(denied.status, 1);
+            assert_eq!(denied.stderr, "RequestException: denied\n");
             // Native records attempted calls *before* checking its fixture; one denied attempt
             // must not be mistaken for a successful network request or reused first fixture.
             assert_eq!(no_grant.requests().len(), 1);
@@ -113,11 +108,11 @@ fn http_grant_is_not_needed_for_pure_scripts_and_import_alone_is_safe() {
     let real = Harness::<PythonProvider>::get(component())
         .call(
             "python.eval",
-            json!({"script":"import dekopon_requests\nresult = 42"}),
+            json!({"script":"import dekopon_requests\nprint(42)"}),
         )
         .expect("pure call");
     assert_eq!(real.status, 0, "{}", real.stderr);
-    assert_eq!(result(&real.stdout)["result"], 42);
+    assert_eq!(result(&real.stdout), 42);
 }
 
 fn scripted(
@@ -159,7 +154,7 @@ fn broker_denies_out_of_scope_host_and_method_before_transport() {
     // A GET grant cannot be used for HEAD, even if the Python script catches the exception.
     let run = scripted(200, Vec::new(), vec![]);
     let origin = run.origin().expect("broker fixture").to_owned();
-    let denied = run.call("python.eval", request_script(&origin, "try:\n    requests.head(base + '/index')\nexcept requests.RequestException:\n    pass\nresult = 'caught'"));
+    let denied = run.call("python.eval", request_script(&origin, "try:\n    requests.head(base + '/index')\nexcept requests.RequestException:\n    pass\nprint('caught')"));
     let error = denied.expect_err("caught method denial remains fatal at the broker");
     assert!(
         format!("{error:?}").to_ascii_lowercase().contains("denied"),
@@ -172,7 +167,7 @@ fn host_call_budget_survives_guest_exception_handler() {
     let run = scripted(200, b"one".to_vec(), vec![]);
     let origin = run.origin().expect("broker fixture").to_owned();
     let denied = run.call("python.eval", request_script(&origin,
-        "for i in range(3):\n    try: requests.get(base + '/one')\n    except requests.RequestException: pass\nresult = 'caught'"));
+        "for i in range(3):\n    try: requests.get(base + '/one')\n    except requests.RequestException: pass\nprint('caught')"));
     let error = denied.expect_err("host call budget must remain exhausted");
     let HarnessError::Invocation(failure) = error else {
         panic!("expected a broker refusal, got {error:?}");
@@ -200,10 +195,10 @@ fn redirect_is_data_and_not_followed() {
     );
     let origin = run.origin().expect("broker fixture").to_owned();
     let output = run.call("python.eval", request_script(&origin,
-        "r = requests.get(base + '/redirect')\nresult = [r.status_code, r.ok, len(r.content)]"))
+        "r = requests.get(base + '/redirect')\nimport json; print(json.dumps([r.status_code, r.ok, len(r.content)]))"))
         .expect("redirect response, not a request to the Location");
     assert_eq!(output.status, 0, "{}", output.stderr);
-    assert_eq!(result(&output.stdout)["result"], json!([302, true, 0]));
+    assert_eq!(result(&output.stdout), json!([302, true, 0]));
     assert_eq!(output.http_calls.len(), 1, "no redirect follow-up");
 }
 
@@ -224,12 +219,12 @@ fn head_uses_only_the_granted_method_and_returns_no_body() {
             "python.eval",
             request_script(
                 &origin,
-                "r = requests.head(base + '/index')\nresult = [r.status_code, len(r.content)]",
+                "r = requests.head(base + '/index')\nimport json; print(json.dumps([r.status_code, len(r.content)]))",
             ),
         )
         .expect("broker-authorized HEAD");
     assert_eq!(output.status, 0, "{}", output.stderr);
-    assert_eq!(result(&output.stdout)["result"], json!([200, 0]));
+    assert_eq!(result(&output.stdout), json!([200, 0]));
     assert_eq!(output.http_calls.len(), 1);
 }
 
@@ -273,11 +268,14 @@ fn json_object_keys_keep_document_order() {
     let output = run
         .call(
             "python.eval",
-            request_script(&origin, "result = list(requests.get(base + '/o').json())"),
+            request_script(
+                &origin,
+                "import json; print(json.dumps(list(requests.get(base + '/o').json())))",
+            ),
         )
         .expect("component invocation");
     assert_eq!(output.status, 0, "{}", output.stderr);
-    assert_eq!(result(&output.stdout)["result"], json!(["b", "a"]));
+    assert_eq!(result(&output.stdout), json!(["b", "a"]));
 }
 
 #[test]
@@ -294,9 +292,9 @@ fn invalid_json_and_out_of_range_numbers_keep_facade_errors() {
                 "python.eval",
                 request_script(&origin, "requests.get(base + '/json').json()"),
             )
-            .expect("Python JSON error is a structured response");
-        assert_eq!(output.status, 0, "{}", output.stderr);
-        assert_eq!(result(&output.stdout)["error"]["type"], "JSONDecodeError");
+            .expect("Python JSON error");
+        assert_eq!(output.status, 1, "{}", output.stderr);
+        assert!(output.stderr.starts_with("JSONDecodeError: "));
     }
 }
 
@@ -313,11 +311,8 @@ fn status_errors_url_limits_and_facade_signature_remain_closed() {
             ),
         )
         .expect("HTTP status is a Python facade error");
-    assert_eq!(result(&output.stdout)["error"]["type"], "HTTPError");
-    assert_eq!(
-        result(&output.stdout)["error"]["message"],
-        "HTTP status 404"
-    );
+    assert_eq!(output.status, 1);
+    assert_eq!(output.stderr, "HTTPError: HTTP status 404\n");
     for source in [
         "requests.get('x' * 8193)",
         "requests.get('https://crates.io/', allow_redirects=True)",
@@ -328,10 +323,9 @@ fn status_errors_url_limits_and_facade_signature_remain_closed() {
                 "python.eval",
                 json!({"script": format!("import dekopon_requests as requests\n{source}")}),
             )
-            .expect("facade refusal is structured JSON and needs no host effect");
-        assert_eq!(output.status, 0, "{}", output.stderr);
-        let decoded = result(&output.stdout);
-        assert_eq!(decoded["ok"], false, "{source}: {decoded}");
+            .expect("facade refusal needs no host effect");
+        assert_eq!(output.status, 1, "{source}: {}", output.stderr);
+        assert!(!output.stderr.is_empty());
         assert_eq!(
             output.http_calls.len(),
             0,
@@ -344,18 +338,17 @@ fn status_errors_url_limits_and_facade_signature_remain_closed() {
 fn provider_additional_body_ceiling_is_bounded_after_native_host_response() {
     std::thread::Builder::new().stack_size(32 * 1024 * 1024).spawn(|| {
         for (size, allowed) in [(131_072, true), (131_073, false)] {
-            let native = Native::<PythonProvider>::new().http(HttpScript::new("crates.io", "GET", Response {
+            let native = Native::<PythonProvider>::new().http(HttpScript::new("example.test", "GET", Response {
                 status: 200, headers: vec![], body: vec![b'x'; size],
             }));
             let output = native.call("python.eval", &json!({"script":
-                "import dekopon_requests as r\nresult = len(r.get('https://crates.io/large').content)"}).to_string());
-            assert_eq!(output.status, 0, "{}", output.stderr);
-            let decoded = result(&output.stdout);
+                "import dekopon_requests as r\nprint(len(r.get('https://example.test/large').content))"}).to_string());
             if allowed {
-                assert_eq!(decoded["result"], size);
+                assert_eq!(output.status, 0, "{}", output.stderr);
+                assert_eq!(result(&output.stdout), size);
             } else {
-                assert_eq!(decoded["error"]["type"], "RequestException");
-                assert_eq!(decoded["error"]["message"], "response exceeds 131072 bytes");
+                assert_eq!(output.status, 1);
+                assert_eq!(output.stderr, "RequestException: response exceeds 131072 bytes\n");
             }
             assert_eq!(native.requests().len(), 1);
         }

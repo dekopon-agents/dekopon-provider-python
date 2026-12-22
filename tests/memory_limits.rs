@@ -1,5 +1,5 @@
 //! Long lists fit the default limits, and a script that runs out of memory gets a `MemoryError`.
-use dekopon_provider_sdk_testkit::{BrokerHostLimits, ChildScript, Harness};
+use dekopon_provider_sdk_testkit::{BrokerHostLimits, ChildScript, ComponentOutput, Harness};
 use dekopon_python_provider::PythonProvider;
 use serde_json::{Value, json};
 use std::{
@@ -16,22 +16,27 @@ fn component() -> PathBuf {
         .into()
 }
 
-fn eval_with(script: &str, children: impl IntoIterator<Item = ChildScript>) -> Value {
+fn eval_with(script: &str, children: impl IntoIterator<Item = ChildScript>) -> ComponentOutput {
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let run = children
         .into_iter()
         .fold(Harness::<PythonProvider>::get(component()), |run, child| {
             run.child(child)
         });
-    let output = run
-        .call("python.eval", json!({"script": script}))
-        .unwrap_or_else(|error| panic!("{script}: {error:?}"));
-    assert_eq!(output.status, 0, "{script}: {}", output.stderr);
-    serde_json::from_slice(&output.stdout).expect("bounded envelope")
+    run.call("python.eval", json!({"script": script}))
+        .unwrap_or_else(|error| panic!("{script}: {error:?}"))
 }
 
 fn eval(script: &str) -> Value {
-    eval_with(script, [])
+    let output = eval_with(script, []);
+    assert_eq!(output.status, 0, "{script}: {}", output.stderr);
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn failure(script: &str) -> ComponentOutput {
+    let output = eval_with(script, []);
+    assert_eq!(output.status, 1, "{script}: {}", output.stderr);
+    output
 }
 
 #[test]
@@ -40,8 +45,8 @@ fn default_memory_is_64_mib_and_recursion_is_a_python_error() {
         BrokerHostLimits::default().max_memory_bytes,
         64 * 1024 * 1024
     );
-    let body = eval("def f(): return f()\nf()");
-    assert_eq!(body["error"]["type"], "RecursionError", "{body}");
+    let body = failure("def f(): return f()\nf()");
+    assert!(body.stderr.starts_with("RecursionError: "), "{body:?}");
     assert_eq!(Harness::<PythonProvider>::compiled_identities(), 1);
 }
 
@@ -61,9 +66,9 @@ fn long_lists_finish_under_the_default_limits() {
         // One object held by more references than 15 bits can count.
         ("print(len([None] * 100000))", "100000\n"),
     ] {
-        let body = eval(script);
-        assert_eq!(body["ok"], true, "{script}: {body}");
-        assert_eq!(body["stdout"], stdout, "{script}");
+        let body = eval_with(script, []);
+        assert_eq!(body.status, 0, "{script}: {}", body.stderr);
+        assert_eq!(body.stdout, stdout.as_bytes(), "{script}");
     }
 }
 
@@ -84,11 +89,12 @@ fn several_60_kb_child_answers_can_be_held_at_once() {
     };
     let body = eval_with(
         &format!(
-            "import json, dekopon_subshell as s\nrows = []\nfor _ in range({ANSWERS}): rows += json.loads(s.run('gh pr list').stdout)\nresult = len(rows)"
+            "import json, dekopon_subshell as s\nrows = []\nfor _ in range({ANSWERS}): rows += json.loads(s.run('gh pr list').stdout)\nprint(len(rows))"
         ),
         std::iter::repeat_n(child, ANSWERS),
     );
-    assert_eq!(body["result"], ANSWERS * ROWS, "{body}");
+    assert_eq!(body.status, 0, "{}", body.stderr);
+    assert_eq!(body.stdout, format!("{}\n", ANSWERS * ROWS).as_bytes());
 }
 
 #[test]
@@ -155,12 +161,10 @@ fn running_out_of_memory_is_a_readable_python_error() {
         "(b'ab ' * 1000000).split()",
         "(b'ab\\n' * 1000000).splitlines()",
     ] {
-        let body = eval(&format!("print('before')\n{script}"));
-        assert_eq!(body["ok"], false, "{script}: {body}");
-        assert_eq!(body["stdout"], "before\n", "{script}");
+        let body = failure(&format!("print('before')\n{script}"));
+        assert_eq!(body.stdout, b"before\n", "{script}");
         assert_eq!(
-            body["error"],
-            json!({"kind": "runtime", "type": "MemoryError", "message": "the script ran out of memory"}),
+            body.stderr, "MemoryError: the script ran out of memory\n",
             "{script}"
         );
     }
@@ -175,30 +179,35 @@ fn collecting_garbage_needs_no_memory_for_what_lists_hold() {
         ("print(len([[0] * 2501 for _ in range(2501)]))", "2501\n"),
         ("print(len([(0,) * 2501 for _ in range(2501)]))", "2501\n"),
     ] {
-        let body = eval(script);
-        assert_eq!(body["ok"], true, "{script}: {body}");
-        assert_eq!(body["stdout"], stdout, "{script}");
+        let body = eval_with(script, []);
+        assert_eq!(body.status, 0, "{script}: {}", body.stderr);
+        assert_eq!(body.stdout, stdout.as_bytes(), "{script}");
     }
     for slots in [4_500_000, 9_000_000] {
-        let body = eval(&format!(
+        let body = failure(&format!(
             "a = [0] * {slots}\nb = []\nwhile True: b.append([bytearray(300)])"
         ));
-        assert_eq!(body["error"]["type"], "MemoryError", "{slots}: {body}");
+        assert!(
+            body.stderr.starts_with("MemoryError: "),
+            "{slots}: {body:?}"
+        );
     }
 }
 
 #[test]
-fn an_oversized_result_is_refused_before_it_is_copied() {
+fn large_globals_are_not_converted_but_yaml_still_bounds_values() {
     for script in [
         "result = 'x' * 25000000",
         "result = ['x' * 60000] * 1000",
         "result = {'x' * 25000000: 1}",
     ] {
-        let body = eval(script);
-        assert_eq!(body["error"]["kind"], "result", "{script}: {body}");
+        let output = eval_with(&format!("{script}\nprint('ok')"), []);
+        assert_eq!(output.status, 0, "{script}: {}", output.stderr);
+        assert_eq!(output.stdout, b"ok\n");
+        let error = failure(&format!("import yaml\n{script}\nyaml.safe_dump(result)"));
         assert_eq!(
-            body["error"]["message"], "encoded value exceeds 131072 bytes",
-            "{script}"
+            error.stderr,
+            "YAMLError: encoded value exceeds 131072 bytes\n"
         );
     }
 }
@@ -207,10 +216,10 @@ fn an_oversized_result_is_refused_before_it_is_copied() {
 fn large_values_that_fit_can_be_changed_in_place_and_sliced() {
     // None of these may be refused for memory it does not need.
     let body = eval(
-        "a = [0] * 4000000\na[:] = a\na[0:2] = [1, 2]\nb = 'x' * 10000000\nresult = [len(a), a[:3], len(b[1:]), len(a[::2])]",
+        "a = [0] * 4000000\na[:] = a\na[0:2] = [1, 2]\nb = 'x' * 10000000\nimport json; print(json.dumps([len(a), a[:3], len(b[1:]), len(a[::2])]))",
     );
     assert_eq!(
-        body["result"],
+        body,
         json!([4_000_000, [1, 2, 0], 9_999_999, 2_000_000]),
         "{body}"
     );
@@ -219,10 +228,10 @@ fn large_values_that_fit_can_be_changed_in_place_and_sliced() {
 #[test]
 fn splits_slices_and_bytearrays_keep_their_elements() {
     let body = eval(
-        "a = bytearray(b'ab')\na += b'cd'\na.extend(b'ef')\na.append(103)\na.insert(0, 48)\na[1:3] = b'xyz'\na.resize(9)\nb = [1, 2, 3, 4]\nb[1:3] = [9]\nb[1:1] = b\nc = ' a b  c '\nresult = [a.decode(), bytes(a.copy())[::-2].decode(), b, b.copy()[::-1], str([1, 'x']), c.split(), c.rsplit(None, 1), c.split(' ', 2), 'é,è'.split(','), 'a\\r\\nb\\n'.splitlines(True), [x.decode() for x in b'a b\\nc'.split()], [x.decode() for x in b'a\\nb'.splitlines()], f'{1}-{c}']",
+        "a = bytearray(b'ab')\na += b'cd'\na.extend(b'ef')\na.append(103)\na.insert(0, 48)\na[1:3] = b'xyz'\na.resize(9)\nb = [1, 2, 3, 4]\nb[1:3] = [9]\nb[1:1] = b\nc = ' a b  c '\nimport json; print(json.dumps([a.decode(), bytes(a.copy())[::-2].decode(), b, b.copy()[::-1], str([1, 'x']), c.split(), c.rsplit(None, 1), c.split(' ', 2), 'é,è'.split(','), 'a\\r\\nb\\n'.splitlines(True), [x.decode() for x in b'a b\\nc'.split()], [x.decode() for x in b'a\\nb'.splitlines()], f'{1}-{c}']))",
     );
     assert_eq!(
-        body["result"],
+        body,
         json!([
             "0xyzcdefg",
             "gecy0",
@@ -245,32 +254,34 @@ fn splits_slices_and_bytearrays_keep_their_elements() {
 #[test]
 fn a_script_can_catch_the_memory_error_but_not_outlast_it() {
     let body = eval(
-        "try:\n    bytearray(100000000)\nexcept MemoryError as error:\n    first = str(error)\na = []\ntry:\n    while True: a.append(bytearray(500))\nexcept MemoryError:\n    a = None\nresult = [first, len([str(i) for i in range(100000)])]",
+        "try:\n    bytearray(100000000)\nexcept MemoryError as error:\n    first = str(error)\na = []\ntry:\n    while True: a.append(bytearray(500))\nexcept MemoryError:\n    a = None\nimport json; print(json.dumps([first, len([str(i) for i in range(100000)])]))",
     );
     assert_eq!(
-        body["result"],
+        body,
         json!(["the script ran out of memory", 100_000]),
         "{body}"
     );
-    let body = eval(
+    let body = failure(
         "a = []\nwhile True:\n    try: a.append(bytearray(50000))\n    except MemoryError: pass",
     );
-    assert_eq!(body["error"]["type"], "MemoryError", "{body}");
+    assert!(body.stderr.starts_with("MemoryError: "), "{body:?}");
 }
 
 #[test]
 fn large_exponents_that_need_no_memory_still_work() {
-    let body = eval("result = [1 ** 10**18, (-1) ** (10**18 + 1), 0 ** 10**18, 2 ** 10]");
-    assert_eq!(body["result"], json!([1, -1, 0, 1024]), "{body}");
+    let body = eval(
+        "import json; print(json.dumps([1 ** 10**18, (-1) ** (10**18 + 1), 0 ** 10**18, 2 ** 10]))",
+    );
+    assert_eq!(body, json!([1, -1, 0, 1024]), "{body}");
 }
 
 #[test]
 fn list_repetition_and_concatenation_keep_their_elements() {
     let body = eval(
-        "a = [1, 2]\na *= 3\nb = [1, 2]\nb *= 1\nc = [1, 2]\nc *= 0\nd = [1]\nd += (2, 3)\nd += range(2)\ne = bytearray(b'ab')\ne *= 3\nresult = [a, b, c, d, [1] + [2, 3], [1, 2] * 2, e.decode()]",
+        "a = [1, 2]\na *= 3\nb = [1, 2]\nb *= 1\nc = [1, 2]\nc *= 0\nd = [1]\nd += (2, 3)\nd += range(2)\ne = bytearray(b'ab')\ne *= 3\nimport json; print(json.dumps([a, b, c, d, [1] + [2, 3], [1, 2] * 2, e.decode()]))",
     );
     assert_eq!(
-        body["result"],
+        body,
         json!([
             [1, 2, 1, 2, 1, 2],
             [1, 2],
@@ -296,18 +307,18 @@ fn a_small_script_claims_no_memory_it_does_not_use() {
         })
         .call(
             "python.eval",
-            json!({"script": "for i in range(2000): bytearray(5000)\nresult = 'done'"}),
+            json!({"script": "for i in range(2000): bytearray(5000)\nprint('done')"}),
         )
         .expect("the interpreter fits");
-    let body: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(body["result"], "done", "{body}");
+    assert_eq!(output.status, 0, "{}", output.stderr);
+    assert_eq!(output.stdout, b"done\n");
 }
 
 #[test]
 fn garbage_cycles_are_still_collected() {
     // 100 MB in all: it only fits if the cycles are freed along the way.
     let body = eval(
-        "for i in range(10000):\n    cycle = [bytearray(10000)]\n    cycle.append(cycle)\nresult = len(cycle)",
+        "for i in range(10000):\n    cycle = [bytearray(10000)]\n    cycle.append(cycle)\nimport json; print(json.dumps(len(cycle)))",
     );
-    assert_eq!(body["result"], 2, "{body}");
+    assert_eq!(body, 2, "{body}");
 }

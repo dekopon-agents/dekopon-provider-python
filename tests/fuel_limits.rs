@@ -16,8 +16,12 @@ fn finite_host_fuel_traps_before_guest_can_catch_it() {
         fuel: 10_000_000,
         ..BrokerHostLimits::default()
     };
-    let error = Harness::<PythonProvider>::get(component()).host_limits(limits)
-        .call("python.eval", json!({"script":"try:\n    while True: pass\nexcept Exception:\n    result = 'caught'"}))
+    let error = Harness::<PythonProvider>::get(component())
+        .host_limits(limits)
+        .call(
+            "python.eval",
+            json!({"script":"try:\n    while True: pass\nexcept Exception:\n    print('caught')"}),
+        )
         .expect_err("fuel exhaustion is a host trap, not a Python exception");
     assert!(
         format!("{error:?}").to_ascii_lowercase().contains("fuel"),

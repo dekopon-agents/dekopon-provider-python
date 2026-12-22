@@ -4,10 +4,10 @@ use rustpython_vm::{VirtualMachine, builtins::PyStrRef};
 
 use crate::limits::STDOUT_BYTES;
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(crate) struct Captured {
-    pub(crate) stdout: String,
-    pub(crate) truncated: bool,
+#[derive(Default)]
+struct Captured {
+    stdout: String,
+    truncated: bool,
 }
 
 thread_local! {
@@ -18,8 +18,26 @@ pub(crate) fn reset() {
     CAPTURE.with(|capture| *capture.borrow_mut() = Captured::default());
 }
 
-pub(crate) fn snapshot() -> Captured {
-    CAPTURE.with(|capture| capture.borrow().clone())
+pub(crate) fn is_empty() -> bool {
+    CAPTURE.with(|capture| capture.borrow().stdout.is_empty())
+}
+
+fn take() -> Captured {
+    CAPTURE.with(|capture| capture.take())
+}
+
+pub(crate) fn take_stdout() -> String {
+    let Captured {
+        mut stdout,
+        truncated,
+    } = take();
+    if truncated {
+        if !stdout.ends_with('\n') {
+            stdout.push('\n');
+        }
+        stdout.push_str(&format!("[stdout truncated at {STDOUT_BYTES} bytes]\n"));
+    }
+    stdout
 }
 
 fn append(value: &str) {
@@ -33,11 +51,9 @@ fn append(value: &str) {
             capture.stdout.push_str(value);
             return;
         }
-        let mut boundary = remaining.min(value.len());
-        while boundary > 0 && !value.is_char_boundary(boundary) {
-            boundary -= 1;
-        }
-        capture.stdout.push_str(&value[..boundary]);
+        capture
+            .stdout
+            .push_str(&value[..value.floor_char_boundary(remaining)]);
         capture.truncated = true;
     });
 }
@@ -99,7 +115,7 @@ pub(crate) fn install(vm: &VirtualMachine) -> rustpython_vm::PyResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{append, reset, snapshot};
+    use super::{append, reset, take};
     use crate::limits::STDOUT_BYTES;
 
     #[test]
@@ -107,7 +123,7 @@ mod tests {
         reset();
         append(&"a".repeat(STDOUT_BYTES - 1));
         append("étail");
-        let captured = snapshot();
+        let captured = take();
         assert_eq!(captured.stdout.len(), STDOUT_BYTES - 1);
         assert!(captured.stdout.is_char_boundary(captured.stdout.len()));
         assert!(captured.truncated);
@@ -127,7 +143,7 @@ mod tests {
                 };
                 append(&chunk.repeat((index % 17) + 1));
             }
-            let captured = snapshot();
+            let captured = take();
             assert!(captured.stdout.len() <= STDOUT_BYTES);
             assert!(captured.stdout.is_char_boundary(captured.stdout.len()));
         }

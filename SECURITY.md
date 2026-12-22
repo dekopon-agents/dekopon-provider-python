@@ -26,9 +26,8 @@ host; admit the component digest and configure the host limits explicitly.
 URLs are capped at 8,192 UTF-8 bytes, response bodies at 131,072 bytes after the host's own
 pre-import byte bound, and JSON uses the existing safe-value limits. Host exception messages are
 reduced to stable error codes; HTTP status and JSON errors use short static diagnostics. Binary
-content stays bytes; text decodes UTF-8 with replacement. Stdout and complete capability output
-retain their existing bounds. Data failures may follow successful network requests and do not imply
-rollback. Resource traps stay host errors. There are no runtime OS-exit semantics.
+content stays bytes; text decodes UTF-8 with replacement. Printed text is bounded as described below.
+Data failures may follow successful network requests and do not imply rollback. Resource traps stay host errors.
 
 There is one component, `python-provider.wasm`, with read-only `python.eval` and a
 separate local-write `python.sqlite-eval` capability (using broker-owned durable files),
@@ -81,24 +80,23 @@ limits.
 ## Provider-enforced limits
 
 Each invocation constructs a fresh RustPython 0.5.0 VM and scope, fixes the hash seed, sets Python
-recursion to 200, initializes `result = None`, and compiles the supplied source only as
+recursion to 200 and compiles the supplied source only as
 `Mode::Exec`. State is never reused.
 
 | Value | Enforced limit |
 |---|---:|
 | script | 65,536 UTF-8 bytes |
-| captured stdout | 65,536 UTF-8 bytes, boundary-safe truncation |
+| captured stdout | 65,536 UTF-8 bytes, boundary-safe truncation followed by a notice |
 | child script / child stdout | 65,536 UTF-8 bytes each; child stdout boundary-safe truncation |
 | YAML input | 65,536 UTF-8 bytes |
 | YAML output | 65,536 UTF-8 bytes through a bounded writer |
 | safe-value depth | 32 |
 | safe-value nodes (keys included) | 10,000 |
-| safe result encoding | 131,072 bytes |
+| safe-value encoding for YAML, HTTP JSON and optional tables | 131,072 bytes |
 | integer range | ±9,007,199,254,740,991 |
 | diagnostic message | 2,048 UTF-8 bytes |
-| complete capability response | 786,432 bytes |
 
-Safe results are exactly null, bool, finite f64, safe integers, UTF-8 strings, exact list/tuple
+Safe values are exactly null, bool, finite f64, safe integers, UTF-8 strings, exact list/tuple
 arrays, and exact string-keyed dicts. Cycles, subclasses used as containers, custom conversion
 hooks, non-finite floats, and unsupported objects are rejected.
 
@@ -132,7 +130,7 @@ There is no provider-local source-bundle or canonical-environment build pipeline
 ## Host-enforced termination
 
 Provider code does **not** enforce instruction fuel, wall time, or linear memory and cannot turn a
-Wasmtime trap into a data envelope. Fuel exhaustion, epoch/Tokio deadline cancellation, a failed
+Wasmtime trap into a Python exception. Fuel exhaustion, epoch/Tokio deadline cancellation, a failed
 memory allocation, and host input/output refusal remain host execution errors.
 
 The interpreter asks its allocator for room before large allocations and at intervals in between, and
@@ -164,10 +162,11 @@ measurements in `docs/deployment-profile.md`.
 ## Failure model
 
 Malformed capability input and unknown capabilities are stable SDK `ProviderError` failures.
-Python syntax, runtime, YAML, and result-conversion failures return bounded data with
-`ok: false`, and so normally does running out of memory; tracebacks, locals, and stderr are omitted.
-Host fuel/deadline/output failures, and memory failures the interpreter did not foresee,
-trap outside that envelope. Failures can follow completed HTTP requests; they do not imply rollback.
+Syntax errors and uncaught Python exceptions, including YAML errors and catchable
+`MemoryError`, exit 1 after any captured stdout. Stderr gets one bounded line of the form
+`TypeName: message`. The provider omits tracebacks and locals. Host fuel, deadline and
+output failures and unforeseen memory failures remain host errors.
+Failures can follow completed HTTP requests and do not imply rollback.
 Filesystem and generic provider calls remain unavailable. A child script may run through the
 scoped spawn handle only. `run(script, stdin=None|INHERIT)` accepts no `input=` bytes; inherit
 hands the child the rest of the parent's stdin, which the host may read ahead, so the parent
@@ -181,7 +180,7 @@ stdin raises `TypeError`; absent/refused spawn or read failure raises `SubshellE
 Policy violations (including absent/wrong grants), malformed host requests,
 and host byte/call-budget exhaustion mark the invocation rejected. Although `send` returns a typed
 error to Python, the real broker checks that sticky state after guest execution and returns
-`HostCallRejected` instead of a successful guest envelope, even if the script catches the exception.
+`HostCallRejected` even if the script catches the exception.
 Transport/protocol failures and provider-local JSON/status/body-limit errors do not replenish any
 budget but are ordinary bounded guest exceptions. A `maxResponseBytes` host refusal is a host error;
 the provider's smaller body cap is checked only after a host-accepted response.

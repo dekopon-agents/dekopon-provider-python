@@ -1,79 +1,39 @@
+use dekopon_provider_sdk::provider::Code;
 use rustpython_vm::{AsObject, Interpreter, Settings, VirtualMachine, compiler::Mode};
-use serde::Serialize;
-use serde_json::{Value, json};
 
 use crate::{
-    capture,
-    limits::{DIAGNOSTIC_BYTES, HASH_SEED, PYTHON_RECURSION, RESPONSE_BYTES},
+    PythonError, capture,
+    limits::{DIAGNOSTIC_BYTES, HASH_SEED, PYTHON_RECURSION},
     policy,
-    value::py_to_safe_json,
 };
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Success {
-    ok: bool,
-    stdout: String,
-    stdout_truncated: bool,
-    result: Value,
+#[derive(Debug)]
+pub(crate) enum Completion {
+    Done,
+    SilentResult,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Failure {
-    ok: bool,
-    stdout: String,
-    stdout_truncated: bool,
-    error: ErrorDetail,
+pub(crate) struct Evaluation {
+    pub(crate) stdout: String,
+    pub(crate) completion: Result<Completion, PythonError>,
 }
 
-#[derive(Clone, Debug, Serialize)]
-struct ErrorDetail {
-    kind: String,
-    #[serde(rename = "type")]
-    type_name: String,
-    message: String,
-}
-
-impl ErrorDetail {
-    fn new(kind: &str, type_name: &str, message: impl AsRef<str>) -> Self {
-        Self {
-            kind: kind.to_owned(),
-            type_name: bounded_text(type_name, DIAGNOSTIC_BYTES),
-            message: bounded_text(message.as_ref(), DIAGNOSTIC_BYTES),
-        }
-    }
-}
-
-pub(crate) fn evaluate(script: &str) -> Value {
+pub(crate) fn evaluate(script: &str) -> Evaluation {
     evaluate_with_sql(script, false)
 }
 
-pub(crate) fn evaluate_sql(script: &str) -> Value {
+pub(crate) fn evaluate_sql(script: &str) -> Evaluation {
     evaluate_with_sql(script, true)
 }
 
-fn evaluate_with_sql(script: &str, sql: bool) -> Value {
+fn evaluate_with_sql(script: &str, sql: bool) -> Evaluation {
     capture::reset();
     let interpreter = interpreter_with_sql(sql);
-    let execution = interpreter.enter(|vm| execute(script, vm, sql));
-    let captured = capture::snapshot();
-    let value = match execution {
-        Ok(result) => serde_json::to_value(Success {
-            ok: true,
-            stdout: captured.stdout,
-            stdout_truncated: captured.truncated,
-            result,
-        }),
-        Err(error) => serde_json::to_value(Failure {
-            ok: false,
-            stdout: captured.stdout,
-            stdout_truncated: captured.truncated,
-            error,
-        }),
+    let completion = interpreter.enter(|vm| execute(script, vm, sql));
+    Evaluation {
+        stdout: capture::take_stdout(),
+        completion,
     }
-    .unwrap_or_else(|_error| response_serialization_failure());
-    enforce_response_limit(value)
 }
 
 #[cfg(test)]
@@ -132,45 +92,36 @@ fn interpreter_with_sql(sql: bool) -> Interpreter {
         .build()
 }
 
-fn execute(script: &str, vm: &VirtualMachine, sql: bool) -> Result<Value, ErrorDetail> {
+fn execute(script: &str, vm: &VirtualMachine, sql: bool) -> Result<Completion, PythonError> {
     vm.recursion_limit.set(PYTHON_RECURSION);
-    capture::install(vm).map_err(|error| python_error(error, vm, "runtime"))?;
-    let _closed = policy::install(vm, sql).map_err(|error| python_error(error, vm, "runtime"))?;
+    let error = |exception| python_error(exception, vm);
+    capture::install(vm).map_err(error)?;
+    let _closed = policy::install(vm, sql).map_err(error)?;
 
     let scope = vm.new_scope_with_builtins();
-    scope
-        .globals
-        .set_item("result", vm.ctx.none(), vm)
-        .map_err(|error| python_error(error, vm, "runtime"))?;
     let code = vm
         .compile(script, Mode::Exec, "<python.eval>".to_owned())
-        .map_err(|error| ErrorDetail::new("syntax", "SyntaxError", error.to_string()))?;
-    vm.run_code_obj(code, scope.clone())
-        .map_err(|error| python_error(error, vm, "runtime"))?;
-    let result = scope
-        .globals
-        .get_item("result", vm)
-        .map_err(|error| python_error(error, vm, "runtime"))?;
-    py_to_safe_json(&result, vm)
-        .map_err(|error| ErrorDetail::new("result", "ResultError", error.message()))
+        .map_err(|error| diagnostic("SyntaxError", &error.to_string()))?;
+    vm.run_code_obj(code, scope.clone()).map_err(error)?;
+
+    if capture::is_empty()
+        && scope
+            .globals
+            .get_item_opt("result", vm)
+            .map_err(error)?
+            .is_some()
+    {
+        Ok(Completion::SilentResult)
+    } else {
+        Ok(Completion::Done)
+    }
 }
 
 fn python_error(
     exception: rustpython_vm::builtins::PyBaseExceptionRef,
     vm: &VirtualMachine,
-    default_kind: &str,
-) -> ErrorDetail {
-    let type_name = exception.class().name().to_string();
-    let kind = if exception
-        .class()
-        .fast_issubclass(vm.ctx.exceptions.syntax_error)
-    {
-        "syntax"
-    } else if type_name == "YAMLError" {
-        "yaml"
-    } else {
-        default_kind
-    };
+) -> PythonError {
+    // Keep the original safe extraction: never invoke a guest formatting hook.
     let args = exception.args();
     let message = args
         .as_slice()
@@ -179,47 +130,17 @@ fn python_error(
         .and_then(|value| value.downcast_ref::<rustpython_vm::builtins::PyStr>())
         .and_then(|value| value.to_str())
         .unwrap_or("Python execution failed");
-    ErrorDetail::new(kind, &type_name, message)
+    diagnostic(&exception.class().name(), message)
 }
 
-fn enforce_response_limit(value: Value) -> Value {
-    match serde_json::to_vec(&value) {
-        Ok(encoded) if encoded.len() <= RESPONSE_BYTES => value,
-        _ => json!({
-            "ok": false,
-            "stdout": "",
-            "stdoutTruncated": false,
-            "error": {
-                "kind": "result",
-                "type": "ResponseError",
-                "message": format!("complete response exceeds {RESPONSE_BYTES} bytes")
-            }
-        }),
-    }
-}
-
-fn response_serialization_failure() -> Value {
-    json!({
-        "ok": false,
-        "stdout": "",
-        "stdoutTruncated": false,
-        "error": {
-            "kind": "result",
-            "type": "ResponseError",
-            "message": "response could not be serialized"
-        }
-    })
-}
-
-fn bounded_text(value: &str, limit: usize) -> String {
-    if value.len() <= limit {
-        return value.to_owned();
-    }
-    let mut boundary = limit;
-    while boundary > 0 && !value.is_char_boundary(boundary) {
-        boundary -= 1;
-    }
-    value[..boundary].to_owned()
+fn diagnostic(type_name: &str, message: &str) -> PythonError {
+    let name = &type_name[..type_name.floor_char_boundary(DIAGNOSTIC_BYTES - 2)];
+    let remaining = DIAGNOSTIC_BYTES - name.len() - 2;
+    let detail = &message[..message.floor_char_boundary(remaining)];
+    PythonError::new(
+        Code::new("script-failed"),
+        format!("{name}: {detail}").replace(['\r', '\n'], " "),
+    )
 }
 
 #[cfg(test)]
@@ -227,11 +148,21 @@ mod tests {
     use serde_json::json;
 
     use super::evaluate as evaluate_on_current_thread;
-    use crate::limits::{DIAGNOSTIC_BYTES, MAX_SAFE_INTEGER, STDOUT_BYTES};
+    use crate::limits::DIAGNOSTIC_BYTES;
 
     fn evaluate(script: &str) -> serde_json::Value {
         let script = script.to_owned();
+        let evaluation = on_python_thread(move || evaluate_on_current_thread(&script));
+        evaluation.completion.unwrap();
+        serde_json::from_str(&evaluation.stdout).unwrap()
+    }
+
+    fn failure(script: &str) -> String {
+        let script = script.to_owned();
         on_python_thread(move || evaluate_on_current_thread(&script))
+            .completion
+            .unwrap_err()
+            .to_string()
     }
 
     fn on_python_thread<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
@@ -252,12 +183,12 @@ mod tests {
             .clock(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
             .call("python.eval", &json!({"script": script}).to_string());
         assert_eq!(output.status, 0, "{}", output.stderr);
-        let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(value["ok"], true, "{value}");
-        (
-            value["result"].clone(),
-            crate::entropy::READS.with(|r| r.get()),
-        )
+        let value = if output.stdout.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_slice(&output.stdout).unwrap()
+        };
+        (value, crate::entropy::READS.with(|r| r.get()))
     }
 
     #[test]
@@ -283,20 +214,20 @@ mod tests {
     #[test]
     fn random_is_lazy_and_integer_seeds_repeat_without_entropy() {
         on_python_thread(|| {
-            let script = "import random\nresult=[str(random.getrandbits(64)), random.random(), random.randrange(100)]";
+            let script = "import random\nimport json; print(json.dumps([str(random.getrandbits(64)), random.random(), random.randrange(100)]))";
             let (first, reads) = native(script, vec![1; 32]);
             assert_eq!(reads, 1);
             let (second, reads) = native(script, vec![2; 32]);
             assert_eq!(reads, 1);
             assert_ne!(first, second);
-            let script = "import random\nrandom.seed(7)\nresult=[str(random.getrandbits(64)), random.random()]";
+            let script = "import random\nrandom.seed(7)\nimport json; print(json.dumps([str(random.getrandbits(64)), random.random()]))";
             let (first, reads) = native(script, vec![]);
             assert_eq!(reads, 0);
             let (second, reads) = native(script, vec![]);
             assert_eq!(reads, 0);
             assert_eq!(first, second);
             let (_, reads) = native(
-                "import statistics as s\nresult=s.NormalDist().samples(3)",
+                "import statistics as s\nimport json; print(json.dumps(s.NormalDist().samples(3)))",
                 vec![3; 32],
             );
             assert_eq!(reads, 1);
@@ -306,10 +237,10 @@ mod tests {
     #[test]
     fn explicit_datetime_conversions_do_not_need_an_invocation_clock() {
         let output = evaluate(
-            "import datetime as d, time\nresult=[d.datetime.fromtimestamp(0).isoformat(), d.datetime.utcfromtimestamp(0).isoformat(), str(d.date.fromtimestamp(0)), time.strftime('%Y', time.gmtime(0))]",
+            "import datetime as d, time\nimport json; print(json.dumps([d.datetime.fromtimestamp(0).isoformat(), d.datetime.utcfromtimestamp(0).isoformat(), str(d.date.fromtimestamp(0)), time.strftime('%Y', time.gmtime(0))]))",
         );
         assert_eq!(
-            output["result"],
+            output,
             json!([
                 "1970-01-01T00:00:00",
                 "1970-01-01T00:00:00",
@@ -324,10 +255,10 @@ mod tests {
     fn re_positional_arguments_and_bracket_classes_match_cpython() {
         let output = evaluate(
             r#"import re
-result = [re.sub(r'\s+', ' ', 'a  b  c', 1), list(re.subn('a', 'b', 'aaa', 2)), re.split(',', 'a,b,c', 1), re.sub('A', 'x', 'aA', 0, re.I), re.findall(r'[[\]]', 'x[y]z'), re.sub(r'[a-z--]', '', 'ab-c')]"#,
+import json; print(json.dumps([re.sub(r'\s+', ' ', 'a  b  c', 1), list(re.subn('a', 'b', 'aaa', 2)), re.split(',', 'a,b,c', 1), re.sub('A', 'x', 'aA', 0, re.I), re.findall(r'[[\]]', 'x[y]z'), re.sub(r'[a-z--]', '', 'ab-c')]))"#,
         );
         assert_eq!(
-            output["result"],
+            output,
             json!(["a b  c", ["bba", 2], ["a", "b,c"], "xx", ["[", "]"], ""]),
             "{output}"
         );
@@ -337,7 +268,7 @@ result = [re.sub(r'\s+', ' ', 'a  b  c', 1), list(re.subn('a', 'b', 'aaa', 2)), 
     fn secrets_system_random_and_urandom_each_read_the_broker() {
         on_python_thread(|| {
             let (tokens, reads) = native(
-                "import secrets\nresult=[secrets.token_bytes(16).hex() for _ in range(3)]",
+                "import secrets\nimport json; print(json.dumps([secrets.token_bytes(16).hex() for _ in range(3)]))",
                 (0..48).collect(),
             );
             assert_eq!(reads, 3);
@@ -350,7 +281,7 @@ result = [re.sub(r'\s+', ' ', 'a  b  c', 1), list(re.subn('a', 'b', 'aaa', 2)), 
                 ])
             );
             let (result, reads) = native(
-                "import random\nresult=[random._urandom(3).hex(), random.SystemRandom().random()]",
+                "import random\nimport json; print(json.dumps([random._urandom(3).hex(), random.SystemRandom().random()]))",
                 (0..10).collect(),
             );
             assert_eq!(reads, 2);
@@ -369,7 +300,7 @@ for draw in [lambda: secrets.token_bytes(10**9), lambda: secrets.token_bytes(2**
         errors.append(None)
     except ValueError as error:
         errors.append(str(error))
-result = [errors, secrets.token_bytes(4).hex(), random.getrandbits(8) < 256]
+import json; print(json.dumps([errors, secrets.token_bytes(4).hex(), random.getrandbits(8) < 256]))
 "#;
 
     #[test]
@@ -398,11 +329,8 @@ result = [errors, secrets.token_bytes(4).hex(), random.getrandbits(8) < 256]
             "import secrets\nsecrets.token_bytes(2**63-1)",
             "import random\nrandom.getrandbits(2**62)",
         ] {
-            let output = evaluate(script);
-            assert_eq!(
-                output["error"]["type"], "RuntimeError",
-                "{script}: {output}"
-            );
+            let output = failure(script);
+            assert!(output.starts_with("RuntimeError: "), "{script}: {output}");
         }
     }
 
@@ -410,7 +338,7 @@ result = [errors, secrets.token_bytes(4).hex(), random.getrandbits(8) < 256]
     fn container_abc_checks_work_after_subclasses_is_closed() {
         on_python_thread(|| {
             let (result, _) = native(
-                "import random, statistics, collections\nresult=[random.sample([1,2,3], 1)[0] in (1,2,3), sorted(random.sample((1,2), 2)), statistics.mode([1,1,2]), statistics.multimode('aab'), statistics.mode('ééa'), statistics.mode(range(3)), statistics.mode({1: 0}), statistics.mode(x for x in [3]), dict(collections.Counter('aab')), dict(collections.Counter({'a': 1})), dict(collections.Counter(collections.Counter('a')))]",
+                "import random, statistics, collections\nimport json; print(json.dumps([random.sample([1,2,3], 1)[0] in (1,2,3), sorted(random.sample((1,2), 2)), statistics.mode([1,1,2]), statistics.multimode('aab'), statistics.mode('ééa'), statistics.mode(range(3)), statistics.mode({1: 0}), statistics.mode(x for x in [3]), dict(collections.Counter('aab')), dict(collections.Counter({'a': 1})), dict(collections.Counter(collections.Counter('a')))]))",
                 vec![5; 32],
             );
             assert_eq!(
@@ -418,28 +346,20 @@ result = [errors, secrets.token_bytes(4).hex(), random.getrandbits(8) < 256]
                 json!([true, [1, 2], 1, ["a"], "\u{e9}", 0, 1, 3, {"a": 2, "b": 1}, {"a": 1}, {"a": 1}])
             );
             let (result, _) = native(
-                "import random\ntry:\n    random.sample({1, 2}, 1)\n    result = None\nexcept TypeError:\n    result = 'TypeError'",
+                "import random\ntry:\n    random.sample({1, 2}, 1)\n    print('null')\nexcept TypeError:\n    print('\"TypeError\"')",
                 vec![5; 32],
             );
             assert_eq!(result, "TypeError");
         });
         let output = evaluate(
-            "import collections, statistics\nresult=[hasattr(collections, 'namedtuple'), hasattr(statistics, 'namedtuple'), collections.Counter('abb').most_common(1)]",
+            "import collections, statistics\nimport json; print(json.dumps([hasattr(collections, 'namedtuple'), hasattr(statistics, 'namedtuple'), collections.Counter('abb').most_common(1)]))",
         );
-        assert_eq!(
-            output["result"],
-            json!([false, false, [["b", 2]]]),
-            "{output}"
-        );
+        assert_eq!(output, json!([false, false, [["b", 2]]]), "{output}");
         // A script's own iterable, and a registration that invalidates every negative ABC cache.
         let output = evaluate(
-            "import collections, statistics\nclass Bag:\n    def __iter__(self):\n        return iter([2, 2, 1])\ncollections.abc.Sequence.register(Bag)\nresult=[sorted(collections.Counter(Bag()).items()), statistics.mode([4, 4, 1.5]), isinstance(5, collections.abc.Iterable)]",
+            "import collections, statistics\nclass Bag:\n    def __iter__(self):\n        return iter([2, 2, 1])\ncollections.abc.Sequence.register(Bag)\nimport json; print(json.dumps([sorted(collections.Counter(Bag()).items()), statistics.mode([4, 4, 1.5]), isinstance(5, collections.abc.Iterable)]))",
         );
-        assert_eq!(
-            output["result"],
-            json!([[[1, 1], [2, 2]], 4, false]),
-            "{output}"
-        );
+        assert_eq!(output, json!([[[1, 1], [2, 2]], 4, false]), "{output}");
     }
 
     #[test]
@@ -449,32 +369,27 @@ result = [errors, secrets.token_bytes(4).hex(), random.getrandbits(8) < 256]
             "date.strptime('2020', '%Y')",
             "time.strptime('1', '%H')",
         ] {
-            let output = evaluate(&format!(
+            let output = failure(&format!(
                 "from datetime import date, datetime, time\n{call}"
             ));
-            assert_eq!(output["error"]["type"], "ImportError", "{call}: {output}");
+            assert!(output.starts_with("ImportError: "), "{call}: {output}");
         }
     }
 
     #[test]
     fn new_modules_expose_no_os_sys_or_hash_attributes_and_refuse_byte_seeds() {
         let result = evaluate(
-            "import random, secrets, datetime, statistics\nresult=[hasattr(random, '_os'), hasattr(random, '_sha512'), hasattr(secrets, 'compare_digest'), hasattr(statistics, 'sys'), hasattr(datetime.datetime.now.__func__, '__globals__') and 'sys' in datetime.datetime.now.__func__.__globals__]",
+            "import random, secrets, datetime, statistics\nimport json; print(json.dumps([hasattr(random, '_os'), hasattr(random, '_sha512'), hasattr(secrets, 'compare_digest'), hasattr(statistics, 'sys'), hasattr(datetime.datetime.now.__func__, '__globals__') and 'sys' in datetime.datetime.now.__func__.__globals__]))",
         );
         assert_eq!(
-            result["result"],
+            result,
             json!([false, false, false, false, false]),
             "{result}"
         );
         for seed in ["'text'", "b'bytes'", "bytearray(b'bytes')"] {
-            let output = evaluate(&format!("import random\nrandom.seed({seed})"));
-            assert_eq!(output["error"]["type"], "TypeError", "{output}");
-            assert!(
-                output["error"]["message"]
-                    .as_str()
-                    .unwrap()
-                    .contains("no hash primitives")
-            );
+            let output = failure(&format!("import random\nrandom.seed({seed})"));
+            assert!(output.starts_with("TypeError: "), "{output}");
+            assert!(output.contains("no hash primitives"));
         }
     }
 
@@ -496,16 +411,10 @@ result = [errors, secrets.token_bytes(4).hex(), random.getrandbits(8) < 256]
             "import time\ntime.localtime()",
             "import time\ntime.strftime('%Y')",
         ] {
-            let output = evaluate(script);
-            assert_eq!(
-                output["error"]["type"], "RuntimeError",
-                "{script}: {output}"
-            );
+            let output = failure(script);
+            assert!(output.starts_with("RuntimeError: "), "{script}: {output}");
             assert!(
-                output["error"]["message"]
-                    .as_str()
-                    .unwrap()
-                    .contains("unavailable outside invocation"),
+                output.contains("unavailable outside invocation"),
                 "{output}"
             );
         }
@@ -515,7 +424,7 @@ result = [errors, secrets.token_bytes(4).hex(), random.getrandbits(8) < 256]
     fn datetime_uses_invocation_utc_and_statistics_works() {
         on_python_thread(|| {
             let (result, reads) = native(
-                "import datetime as d, statistics as s, time\nn=d.datetime.now()\nresult=[n.isoformat(), str(d.date.today()), n.tzinfo is None, s.mean([1,2,3,4]), s.median([4,1,3,2]), time.strftime('%Y-%m-%d %H:%M:%S %Z', time.gmtime(0)), str(n.astimezone().tzinfo)]",
+                "import datetime as d, statistics as s, time\nn=d.datetime.now()\nimport json; print(json.dumps([n.isoformat(), str(d.date.today()), n.tzinfo is None, s.mean([1,2,3,4]), s.median([4,1,3,2]), time.strftime('%Y-%m-%d %H:%M:%S %Z', time.gmtime(0)), str(n.astimezone().tzinfo)]))",
                 vec![],
             );
             assert_eq!(reads, 0);
@@ -536,29 +445,25 @@ result = [errors, secrets.token_bytes(4).hex(), random.getrandbits(8) < 256]
 
     #[test]
     fn clocks_refuse_outside_invocation_instead_of_reading_during_metadata() {
-        let output = evaluate("import time\nresult=time.time()");
-        assert_eq!(output["error"]["type"], "RuntimeError", "{output}");
-        assert_eq!(
-            output["error"]["message"],
-            "clock unavailable outside invocation"
-        );
-        let output = evaluate("import time\nresult=time.monotonic()");
-        assert_eq!(output["error"]["type"], "RuntimeError", "{output}");
+        for script in ["import time\ntime.time()", "import time\ntime.monotonic()"] {
+            assert_eq!(
+                failure(script),
+                "RuntimeError: clock unavailable outside invocation"
+            );
+        }
     }
 
     #[test]
     fn requests_import_matches_the_compiled_authority_contract() {
-        let output = evaluate(
-            "import dekopon_requests as requests\nresult = [hasattr(requests, 'get'), hasattr(requests, 'head'), hasattr(requests, 'post'), issubclass(requests.HTTPError, requests.RequestException)]",
-        );
         #[cfg(feature = "http")]
         assert_eq!(
-            output["result"],
+            evaluate(
+                "import dekopon_requests as requests\nimport json; print(json.dumps([hasattr(requests, 'get'), hasattr(requests, 'head'), hasattr(requests, 'post'), issubclass(requests.HTTPError, requests.RequestException)]))"
+            ),
             json!([true, true, false, true]),
-            "{output}"
         );
         #[cfg(not(feature = "http"))]
-        assert_eq!(output["error"]["type"], "ImportError", "{output}");
+        assert!(failure("import dekopon_requests").starts_with("ImportError: "));
     }
 
     #[test]
@@ -568,33 +473,33 @@ result = [errors, secrets.token_bytes(4).hex(), random.getrandbits(8) < 256]
 import json
 import re
 import yaml
-print("héllo")
 document = yaml.safe_load("name: dekopon\nwhen: 2025-02-03")
-result = {
+print(json.dumps({
+    "greeting": "héllo",
     "sum": sum(i * i for i in range(5)),
     "json": json.loads('{"ok": true}'),
     "match": re.search(r"d.ko", document["name"]).group(0),
     "yaml": document,
     "dumped": yaml.safe_dump({"a": [1, 2]}),
-}
+}))
 "#,
         );
-        assert_eq!(output["ok"], true, "{output}");
-        assert_eq!(output["stdout"], "héllo\n");
-        assert_eq!(output["stdoutTruncated"], false);
-        assert_eq!(output["result"]["sum"], 30);
-        assert_eq!(output["result"]["json"], json!({"ok": true}));
-        assert_eq!(output["result"]["match"], "deko");
-        assert_eq!(output["result"]["yaml"]["when"], "2025-02-03");
+        assert_eq!(output["greeting"], "héllo");
+        assert_eq!(output["sum"], 30);
+        assert_eq!(output["json"], json!({"ok": true}));
+        assert_eq!(output["match"], "deko");
+        assert_eq!(output["yaml"]["when"], "2025-02-03");
     }
 
     #[test]
     fn isolates_state_and_uses_a_deterministic_hash_policy() {
-        let first = evaluate("state = 41\nresult = hash('dekopon') % 1000000");
-        let second = evaluate("result = ('state' in globals(), hash('dekopon') % 1000000)");
-        assert_eq!(first["ok"], true);
-        assert_eq!(second["result"][0], false);
-        assert_eq!(second["result"][1], first["result"]);
+        let first =
+            evaluate("state = 41\nimport json; print(json.dumps(hash('dekopon') % 1000000))");
+        let second = evaluate(
+            "import json; print(json.dumps(('state' in globals(), hash('dekopon') % 1000000)))",
+        );
+        assert_eq!(second[0], false);
+        assert_eq!(second[1], first);
     }
 
     #[test]
@@ -615,12 +520,11 @@ result = {
             "input()",
             "breakpoint()",
             "eval('1 + 1')",
-            "exec('result = 1')",
+            "exec('x = 1')",
             "compile('1', 'guest', 'eval')",
         ] {
-            let output = evaluate(script);
-            assert_eq!(output["ok"], false, "{script}: {output}");
-            assert_eq!(output["error"]["kind"], "runtime", "{script}: {output}");
+            let output = failure(script);
+            assert!(!output.starts_with("SyntaxError: "), "{script}: {output}");
         }
     }
 
@@ -679,72 +583,48 @@ else:
             else:
                 recovered = True
     checks.append(not recovered)
-result = checks
+print(json.dumps(checks))
 "#,
         );
-        assert_eq!(output["ok"], true, "{output}");
-        let checks = output["result"].as_array().expect("check array");
+        let checks = output.as_array().expect("check array");
         assert!(!checks.is_empty());
         assert!(checks.iter().all(|check| check == true), "{output}");
     }
 
     #[test]
-    fn returns_bounded_structured_syntax_runtime_yaml_and_result_errors() {
-        let cases = [
-            ("if:", "syntax", "SyntaxError"),
-            ("raise RuntimeError('boom')", "runtime", "RuntimeError"),
-            (
-                "import yaml\nresult = yaml.safe_load('a: &x [1]\\nb: *x')",
-                "yaml",
-                "YAMLError",
-            ),
-            ("result = 10 ** 100", "result", "ResultError"),
-            ("result = float('nan')", "result", "ResultError"),
-            ("result = {1: 'bad'}", "result", "ResultError"),
-            ("result = object()", "result", "ResultError"),
-            (
-                "result = []\nresult.append(result)",
-                "result",
-                "ResultError",
-            ),
-            (
-                "result = None\nfor _ in range(33): result = [result]",
-                "result",
-                "ResultError",
-            ),
-            ("result = [None] * 10001", "result", "ResultError"),
-            ("result = 'x' * 131073", "result", "ResultError"),
-            (
-                "class Evil:\n    def __iter__(self):\n        print('conversion hook ran')\n        return iter([])\nresult = Evil()",
-                "result",
-                "ResultError",
-            ),
-            (
-                "class EvilList(list): pass\nresult = EvilList([1])",
-                "result",
-                "ResultError",
-            ),
-        ];
-        for (script, kind, type_name) in cases {
-            let output = evaluate(script);
-            assert_eq!(output["ok"], false, "{script}: {output}");
-            assert_eq!(output["error"]["kind"], kind, "{script}: {output}");
-            assert_eq!(output["error"]["type"], type_name, "{script}: {output}");
-            assert!(
-                output["error"]["message"].as_str().expect("message").len() <= DIAGNOSTIC_BYTES
-            );
+    fn yaml_dump_still_enforces_safe_value_limits_without_guest_hooks() {
+        for script in [
+            "x = 10 ** 100",
+            "x = float('nan')",
+            "x = {1: 'bad'}",
+            "x = object()",
+            "x = []; x.append(x)",
+            "x = None\nfor _ in range(33): x = [x]",
+            "x = [None] * 10001",
+            "class Custom(list):\n    def __iter__(self): raise AssertionError()\nx = Custom([1])",
+        ] {
+            let text = failure(&format!("import yaml\n{script}\nyaml.safe_dump(x)"));
+            assert!(text.starts_with("YAMLError: "), "{script}: {text}");
         }
-        let boundary = evaluate(&format!("result = {}", MAX_SAFE_INTEGER));
-        assert_eq!(boundary["result"], MAX_SAFE_INTEGER);
     }
 
     #[test]
-    fn truncates_stdout_natively_without_splitting_utf8() {
-        let output = evaluate(&format!("print({:?}, end='')", "é".repeat(STDOUT_BYTES)));
-        assert_eq!(output["ok"], true);
-        assert_eq!(output["stdoutTruncated"], true);
-        let stdout = output["stdout"].as_str().expect("stdout string");
-        assert!(stdout.len() <= STDOUT_BYTES);
-        assert!(stdout.is_char_boundary(stdout.len()));
+    fn diagnostics_are_single_line_and_bounded_on_utf8_boundaries() {
+        for (script, name) in [
+            ("if:", "SyntaxError"),
+            ("raise RuntimeError('boom')", "RuntimeError"),
+            (
+                "import yaml\nyaml.safe_load('a: &x [1]\\nb: *x')",
+                "YAMLError",
+            ),
+            ("raise ValueError('é' * 4096)", "ValueError"),
+            ("raise type('A\\nB', (Exception,), {})('one\\rtwo')", "A B"),
+        ] {
+            let text = failure(script);
+            assert!(text.starts_with(&format!("{name}: ")), "{text}");
+            assert!(!text.contains(['\r', '\n']), "{text}");
+            assert!(text.len() <= DIAGNOSTIC_BYTES);
+        }
+        assert_eq!(failure("raise ValueError('a\\nb')"), "ValueError: a b");
     }
 }

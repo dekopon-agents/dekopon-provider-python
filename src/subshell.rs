@@ -177,8 +177,10 @@ mod tests {
             .spawn(|| {
                 let script = "import dekopon_subshell as s\ns.run('gh pr list')";
                 let before = crate::eval::evaluate(script);
-                assert_eq!(before["error"]["type"], "SubshellError", "{before}");
-                assert_eq!(before["error"]["message"], "spawn not granted");
+                assert_eq!(
+                    before.completion.unwrap_err().to_string(),
+                    "SubshellError: spawn not granted"
+                );
                 let native = dekopon_provider_sdk_testkit::Native::<crate::PythonProvider>::new()
                     .child(dekopon_provider_sdk_testkit::ChildScript {
                         script: "gh pr list".to_owned(),
@@ -191,7 +193,10 @@ mod tests {
                 assert_eq!(inside.status, 0, "{}", inside.stderr);
                 assert_eq!(native.children().len(), 1);
                 let after = crate::eval::evaluate(script);
-                assert_eq!(after["error"]["message"], "spawn not granted", "{after}");
+                assert_eq!(
+                    after.completion.unwrap_err().to_string(),
+                    "SubshellError: spawn not granted"
+                );
                 assert!(super::INVOCATION_SPAWN.with(|slot| slot.borrow().is_none()));
             })
             .unwrap()

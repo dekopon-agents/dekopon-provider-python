@@ -3,7 +3,7 @@
 A WebAssembly component with broker-granted HTTP and child-script execution exposing
 read-only `python.eval` and a separately authorized local-write `python.sqlite-eval`
 (backed by the shared fixed `main.db` namespace). It embeds **RustPython 0.5.0 exactly**, creates a fresh interpreter per call,
-captures bounded stdout in Rust, and returns only a bounded JSON-shaped result. A Dekopon shell
+and writes the script's printed text to stdout. A Dekopon shell
 reaches it through the `python` command word. Version 0.10.1 adds `Connection.executemany` to `python sql`
 and keeps a comment-led `execute` write pending until `commit()`; 0.10.0 added broker-entropy `random`
 and `secrets`, invocation-clock UTC `datetime` and `statistics`. Both releases pin the published Dekopon SDK 0.33.0. It exports `run-command` through
@@ -54,7 +54,6 @@ for path in index.json():
     child.raise_for_status()
     total += child.json()["value"]
 print(total)
-result = total
 ```
 
 The native facade is intentionally not the pip `requests` package:
@@ -71,8 +70,6 @@ The native facade is intentionally not the pip `requests` package:
 - `RequestException` is the common base; `HTTPError` and `JSONDecodeError` derive from it. Host
   failures expose only stable WIT codes such as `denied`, `host-call-limit`, or `response-too-large`,
   never host diagnostic text or URLs. Provider-generated exceptions carry short bounded messages.
-- Runtime output is the existing JSON `ok/stdout/stdoutTruncated/result` or error envelope, **not an
-  OS exit status**. Stdout and result limits do not increase for HTTP.
 
 The shared workflow builds and reproduces this one combined component and generates its SBOM.
 Provider-owned `tests/component_contract.rs` checks the decoded imports and rejects WASI. `tests/requests.rs` uses testkit real-component, broker-authorized HTTPS fixtures and native
@@ -123,15 +120,17 @@ In a Dekopon shell the provider is the `python` program. The script comes inline
 with `-`, or piped with no flag at all, usually as a here-document:
 
 ```console
-python -c 'result = sum(i * i for i in range(5))'
-python - <<'EOF' | jq .result
+python -c 'print(sum(i * i for i in range(5)))'
+python - <<'EOF' | grep retries
 import yaml
-result = yaml.safe_load("retries: 2")
+print(yaml.safe_dump({"retries": 2}))
 EOF
-python <<'EOF' | jq .result
-import yaml
-result = yaml.safe_load("retries: 2")
+python <<'EOF'
+print("first")
+print("second")
 EOF
+python sql -c 'import sqlite3; print(sqlite3.connect().execute("SELECT 42").fetchone())'
+python -c 'raise ValueError("bad")' || echo caught
 ```
 
 `-c` proposes `{"script": CODE}`; bare and `-` propose `{"script":"","stdin_script":true}`.
@@ -190,18 +189,9 @@ deadline and memory limits). For example, a pure script needs no HTTP grant:
 
 ```rust
 let output = Harness::<PythonProvider>::get("python-provider.wasm")
-    .call("python.eval", json!({"script": "result = sum(i * i for i in range(5))"}))?;
-```
-
-Expected capability output:
-
-```json
-{
-  "ok": true,
-  "stdout": "",
-  "stdoutTruncated": false,
-  "result": 30
-}
+    .call("python.eval", json!({"script": "print(sum(i * i for i in range(5)))"}))?;
+assert_eq!(output.stdout, b"30\n");
+assert_eq!(output.status, 0);
 ```
 
 RustPython VM startup needs far more than Dekopon immediate mode's 10,000,000-fuel default; under
@@ -218,46 +208,37 @@ Both capabilities use the same exact input shape:
 
 `script` is required, must be a string, and is limited to 65,536 UTF-8 bytes. The optional
 `stdin_script` boolean is reserved for CLI proposals; when true, `script` must be empty and stdin
-is read during the authorized invocation. Unknown fields are rejected before constructing a VM. Source executes as `Mode::Exec`; assign the desired return value
-to `result` (predeclared as `None`).
+is read during the authorized invocation. Unknown fields are rejected before constructing a VM.
 
-Success data is exactly:
+### Output and exit status
 
-```json
-{"ok":true,"stdout":"text","stdoutTruncated":false,"result":null}
-```
+Both `python` and `python sql` execute the script in `Mode::Exec`. Use `print()` for output.
+Stdout contains exactly the printed text, including any line breaks. A script that prints
+nothing leaves stdout empty. To pipe structured data to another command, print it explicitly
+with `print(json.dumps(value))` after `import json`.
 
-Script-level failure data is exactly:
+- Success exits 0. The name `result` is no longer predeclared or returned. A successful
+  script that leaves a global `result` and prints nothing writes this warning to stderr.
 
-```json
-{
-  "ok": false,
-  "stdout": "text before failure",
-  "stdoutTruncated": false,
-  "error": {"kind": "runtime", "type": "ValueError", "message": "bounded detail"}
-}
-```
+  ```text
+  nothing was printed; result is no longer returned, so use print(result)
+  ```
 
-Kinds are `syntax`, `runtime`, `yaml`, or `result`; HTTP facade exceptions use `runtime`. No traceback, locals, or stderr are returned.
-Unknown capability and malformed provider input instead use the SDK's stable provider-failure
-envelope. A script that runs out of memory normally gets a `MemoryError` of kind `runtime`, which it can
-catch. Running out of fuel or time, and a memory request the interpreter could not check first, remain
-host errors.
-
-### Safe result model
-
-Allowed values are null, bool, finite f64, integers in ±9,007,199,254,740,991, valid UTF-8 strings,
-exact lists/tuples, and exact dicts with exact string keys. Maximum depth is 32, maximum node count
-is 10,000 (mapping keys count), and the encoded result is at most 131,072 bytes. Cycles, subclasses,
-custom conversion hooks, and unsupported objects are rejected.
+- A syntax error or uncaught exception exits 1. Earlier stdout survives. Stderr gets one
+  line, `TypeName: message`, limited to 2,048 UTF-8 bytes before the newline. For example,
+  `print('x'); raise ValueError('bad')` prints `x` and reports `ValueError: bad` on stderr.
+  There is no traceback. Scripts can catch a Python `MemoryError`. Fuel exhaustion,
+  timeouts and memory failures the interpreter cannot anticipate remain host errors.
+- Printed text is capped at 65,536 UTF-8 bytes on a character boundary. If text was cut,
+  stdout ends with a separate line reading `[stdout truncated at 65536 bytes]`.
 
 ### Child scripts (`dekopon_subshell`)
 
 ```python
 import dekopon_subshell as s
 r = s.run("gh pr list -R dekopon-agents/dekopon | rg x")
-result = {"returncode": r.returncode, "stdout": r.stdout,
-          "stderr": r.stderr, "truncated": r.truncated}
+print(r.returncode, r.truncated)
+print(r.stdout, end="")
 ```
 
 `run(script, stdin=None|INHERIT)` executes a **Dekopon child shell script**, not an OS
@@ -317,7 +298,7 @@ import dekopon_numeric as numeric
 
 rows = tables.query("SELECT grp, SUM(score) AS total FROM scores GROUP BY grp",
                     {"scores": [{"grp": "a", "score": 2}, {"grp": "a", "score": 3}]})
-result = {"rows": rows["rows"], "dot": numeric.dot([2., 3.], [4., 5.])}
+print(rows["rows"], numeric.dot([2., 3.], [4., 5.]))
 ```
 
 Example:
@@ -330,7 +311,7 @@ import yaml
 config = yaml.safe_load("name: dekopon\nretries: 2")
 assert re.fullmatch(r"[a-z]+", config["name"])
 print(json.dumps(config, sort_keys=True))
-result = {"config": config, "yaml": yaml.safe_dump(config)}
+print(yaml.safe_dump(config))
 ```
 
 The YAML subset rejects directives, anchors, aliases, tags, merges, duplicate/complex/non-string
@@ -394,7 +375,7 @@ embedded package. No `latest` tag is published.
 Policy violations (including absent/wrong grants), malformed host requests,
 and host byte/call-budget exhaustion mark the invocation rejected. Although `send` returns a typed
 error to Python, the real broker checks that sticky state after guest execution and returns
-`HostCallRejected` instead of a successful guest envelope, even if the script catches the exception.
+`HostCallRejected` even if the script catches the exception.
 Transport/protocol failures and provider-local JSON/status/body-limit errors do not replenish any
 budget but are ordinary bounded guest exceptions. A `maxResponseBytes` host refusal is a host error;
 the provider's smaller body cap is checked only after a host-accepted response.

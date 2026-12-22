@@ -8,7 +8,7 @@ use rustpython_vm::{
 use serde_json::{Map, Number, Value};
 use yaml_rust2::{Yaml, yaml::Hash};
 
-use crate::limits::{MAX_DEPTH, MAX_NODES, MAX_SAFE_INTEGER, RESULT_BYTES};
+use crate::limits::{MAX_DEPTH, MAX_NODES, MAX_SAFE_INTEGER, SAFE_VALUE_BYTES};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ConversionError {
@@ -29,7 +29,7 @@ impl ConversionError {
 
 struct Budget {
     nodes: usize,
-    /// Bytes of string copied so far: an oversized result is refused before it is copied whole.
+    /// Bytes of string copied so far: an oversized value is refused before it is copied whole.
     text: usize,
     ancestors: HashSet<usize>,
 }
@@ -68,8 +68,8 @@ impl Budget {
 
     fn copy_text(&mut self, text: &str) -> Result<String, ConversionError> {
         self.text = self.text.saturating_add(text.len());
-        if self.text > RESULT_BYTES {
-            return Err(result_too_large());
+        if self.text > SAFE_VALUE_BYTES {
+            return Err(value_too_large());
         }
         Ok(text.to_owned())
     }
@@ -98,14 +98,14 @@ pub(crate) fn py_to_safe_json(
     let value = py_to_json_inner(object, vm, 1, &mut budget)?;
     let encoded = serde_json::to_vec(&value)
         .map_err(|_| ConversionError::new("value could not be encoded as JSON"))?;
-    if encoded.len() > RESULT_BYTES {
-        return Err(result_too_large());
+    if encoded.len() > SAFE_VALUE_BYTES {
+        return Err(value_too_large());
     }
     Ok(value)
 }
 
-fn result_too_large() -> ConversionError {
-    ConversionError::new(format!("encoded value exceeds {RESULT_BYTES} bytes"))
+fn value_too_large() -> ConversionError {
+    ConversionError::new(format!("encoded value exceeds {SAFE_VALUE_BYTES} bytes"))
 }
 
 fn py_to_json_inner(
@@ -206,7 +206,7 @@ fn py_to_json_inner(
     }
 
     Err(ConversionError::new(format!(
-        "unsupported result type '{}'",
+        "unsupported value type '{}'",
         class.name()
     )))
 }
