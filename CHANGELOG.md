@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-22
+
+### Changed
+
+- **Breaking:** `python` and `python sql` print what the script printed, with no JSON around it. A global `result` is no longer returned: use `print(result)`. A script that leaves `result` without printing gets a warning on stderr.
+- An uncaught error exits 1 with one line on stderr, such as `ValueError: bad`, and keeps what was already printed. Output over 65,536 bytes ends with `[stdout truncated at 65536 bytes]`.
+
 ### Fixed
 
 - Scripts can hold long lists. More than about 18,000 live strings, or 32,767 references to any one object, aborted the interpreter.
