@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-23
+
+### Changed
+
+- `dekopon_subshell.run` keeps up to 4 MiB of a command's output (65,536 bytes before), cut at a character's edge. `truncated` still says when there was more.
+
+### Fixed
+
+- Running out of memory while `run` reads or decodes output raises `MemoryError` instead of ending in a host trap or a misleading `SubshellError`.
+
 ## [0.11.0] - 2026-12-22
 
 ### Changed
