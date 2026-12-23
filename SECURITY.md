@@ -87,7 +87,9 @@ recursion to 200 and compiles the supplied source only as
 |---|---:|
 | script | 65,536 UTF-8 bytes |
 | captured stdout | 65,536 UTF-8 bytes, boundary-safe truncation followed by a notice |
-| child script / child stdout | 65,536 UTF-8 bytes each; child stdout boundary-safe truncation |
+| child script | 65,536 UTF-8 bytes |
+| child stdout | 4,194,304 UTF-8 bytes (4 MiB), boundary-safe truncation with a flag |
+| child stderr | 65,536 UTF-8 bytes, boundary-safe truncation |
 | YAML input | 65,536 UTF-8 bytes |
 | YAML output | 65,536 UTF-8 bytes through a bounded writer |
 | safe-value depth | 32 |
@@ -170,10 +172,11 @@ Failures can follow completed HTTP requests and do not imply rollback.
 Filesystem and generic provider calls remain unavailable. A child script may run through the
 scoped spawn handle only. `run(script, stdin=None|INHERIT)` accepts no `input=` bytes; inherit
 hands the child the rest of the parent's stdin, which the host may read ahead, so the parent
-must not read stdin afterwards. Child stdout is capped at 65,536 bytes with a truncation flag;
-non-empty child output ends in a newline, child stderr is empty in core 0.33.0, and child
-panic is returned as status 70. Nonzero status is data, not a Python exception. Invalid
-stdin raises `TypeError`; absent/refused spawn or read failure raises `SubshellError`.
+must not read stdin afterwards. Child stdout is capped at 4 MiB with a truncation flag and
+child stderr at 65,536 bytes; non-empty child output ends in a newline. Child stderr is usually
+empty: a command's own error text arrives in stdout, and stderr says when the host dropped output
+past 8 MiB. A child panic is returned as status 70. Nonzero status is data, not a Python
+exception. Invalid stdin raises `TypeError`; absent/refused spawn or read failure raises `SubshellError`.
 
 ### Sticky host HTTP refusals
 

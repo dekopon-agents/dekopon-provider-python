@@ -98,6 +98,62 @@ fn several_60_kb_child_answers_can_be_held_at_once() {
 }
 
 #[test]
+fn five_4_mib_child_answers_can_be_read_in_a_row() {
+    const BYTES: usize = 4 * 1024 * 1024;
+    let parse = "import json, dekopon_subshell as s\nfor _ in range(5):\n    r = s.run('fs cat big')\n    print(len(json.loads(r.stdout)[0]), r.truncated)";
+    let measure = "import dekopon_subshell as s\nfor _ in range(5):\n    r = s.run('fs cat big')\n    print(len(r.stdout.encode()), r.truncated)";
+    for (stdout, script, line) in [
+        (
+            format!("[\"{}\"]", "x".repeat(BYTES - 4)).into_bytes(),
+            parse,
+            "4194300 False\n",
+        ),
+        // The limit falls inside a character.
+        (
+            "é€".repeat(1024 * 1024).into_bytes(),
+            measure,
+            "4194302 True\n",
+        ),
+        // Nothing here is UTF-8, so each byte becomes three.
+        (vec![0xff; BYTES], measure, "4194303 True\n"),
+    ] {
+        let child = ChildScript {
+            script: "fs cat big".to_owned(),
+            stdout,
+            ..ChildScript::default()
+        };
+        let body = eval_with(script, std::iter::repeat_n(child, 5));
+        assert_eq!(body.status, 0, "{}", body.stderr);
+        assert_eq!(body.stdout, line.repeat(5).as_bytes());
+    }
+}
+
+#[test]
+fn holding_too_many_4_mib_child_answers_is_a_memory_error() {
+    // Eight fit beside the interpreter. The testkit wants every child it is given to be run.
+    const ANSWERS: usize = 9;
+    for held in ["s.run('fs cat big')", "s.run('fs cat big').stdout"] {
+        let child = ChildScript {
+            script: "fs cat big".to_owned(),
+            stdout: vec![b'x'; 4 * 1024 * 1024],
+            ..ChildScript::default()
+        };
+        let body = eval_with(
+            &format!(
+                "import dekopon_subshell as s\nprint('before')\nheld = []\nwhile True: held.append({held})"
+            ),
+            std::iter::repeat_n(child, ANSWERS),
+        );
+        assert_eq!(body.status, 1, "{held}: {}", body.stderr);
+        assert_eq!(body.stdout, b"before\n", "{held}");
+        assert_eq!(
+            body.stderr, "MemoryError: the script ran out of memory\n",
+            "{held}"
+        );
+    }
+}
+
+#[test]
 fn running_out_of_memory_is_a_readable_python_error() {
     for script in [
         // One request larger than the memory.

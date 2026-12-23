@@ -4,7 +4,8 @@ use dekopon_python_provider::PythonProvider;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
-const STDOUT_BYTES: usize = 65_536;
+const CHILD_STDOUT_BYTES: usize = 4 * 1024 * 1024;
+const PRINTED_BYTES: usize = 65_536;
 const PIPELINE: &str = "gh pr list -R dekopon-agents/dekopon | rg x";
 
 fn program(body: &str) -> Value {
@@ -72,23 +73,68 @@ fn run_returns_completed_run_with_child_status_and_stdout() {
 }
 
 #[test]
-fn child_stdout_is_capped_on_a_utf8_boundary_and_flagged() {
+fn child_output_is_capped_on_a_utf8_boundary_and_flagged() {
     on_big_stack(|| {
+        // Three bytes a character, so neither cap falls on a character's edge.
         let local = Native::<PythonProvider>::new()
-            .child(child(0, "é".repeat(STDOUT_BYTES).as_bytes()))
-            .child(child(0, &vec![b'a'; STDOUT_BYTES]));
+            .child(ChildScript {
+                stderr: "€".repeat(PRINTED_BYTES),
+                ..child(0, "€".repeat(5 * 1024 * 1024 / 3).as_bytes())
+            })
+            .child(child(0, &vec![b'a'; CHILD_STDOUT_BYTES]))
+            .child(child(0, &vec![b'a'; CHILD_STDOUT_BYTES + 1]));
         let output = native(
             &local,
             &format!(
-                "r = s.run({PIPELINE:?})\nq = s.run({PIPELINE:?})\nprint(json.dumps([len(r.stdout.encode()), r.truncated, len(q.stdout), q.truncated]))"
+                "r = s.run({PIPELINE:?})\nq = s.run({PIPELINE:?})\np = s.run({PIPELINE:?})\nprint(json.dumps([len(r.stdout.encode()), r.stdout == '€' * len(r.stdout), r.truncated, len(r.stderr.encode()), len(q.stdout), q.truncated, len(p.stdout), p.truncated]))"
             ),
         );
         assert_eq!(
             output,
-            json!([STDOUT_BYTES, true, STDOUT_BYTES, false]),
+            json!([
+                CHILD_STDOUT_BYTES - 1,
+                true,
+                true,
+                PRINTED_BYTES - 1,
+                CHILD_STDOUT_BYTES,
+                false,
+                CHILD_STDOUT_BYTES,
+                true
+            ]),
             "{output}"
         );
     });
+}
+
+#[test]
+fn a_1_mib_json_answer_parses_and_printing_it_is_still_cut() {
+    let component = PathBuf::from(std::env::var_os("DEKOPON_PROVIDER_COMPONENT").unwrap());
+    let rows: Vec<Value> = (0..16_000)
+        .map(|n| json!({"number": n, "title": format!("row {n} é"), "state": "open", "head": format!("sha{n}")}))
+        .collect();
+    let mut stdout = serde_json::to_vec(&rows).unwrap();
+    stdout.push(b'\n');
+    assert!(stdout.len() > 1024 * 1024, "{}", stdout.len());
+    let run = |body: &str| {
+        let output = Harness::<PythonProvider>::get(&component)
+            .child(child(0, &stdout))
+            .call("python.eval", program(body))
+            .expect("component invocation");
+        assert_eq!(output.status, 0, "{}", output.stderr);
+        output.stdout
+    };
+    let parsed = run(&format!(
+        "r = s.run({PIPELINE:?})\nrows = json.loads(r.stdout)\nprint(json.dumps([len(r.stdout.encode()), r.truncated, len(rows), rows[-1]]))"
+    ));
+    assert_eq!(
+        answer(&parsed),
+        json!([stdout.len(), false, rows.len(), rows.last()])
+    );
+    let printed = run(&format!("print(s.run({PIPELINE:?}).stdout[:100000])"));
+    let notice = format!("\n[stdout truncated at {PRINTED_BYTES} bytes]\n");
+    let text = printed.strip_suffix(notice.as_bytes()).expect("a notice");
+    assert!(stdout.starts_with(text));
+    assert!((PRINTED_BYTES - 1..=PRINTED_BYTES).contains(&text.len()));
 }
 
 #[test]
@@ -163,19 +209,19 @@ fn component_and_native_subshell_agree() {
         let real = Harness::<PythonProvider>::get(&component)
             .stdin(b"rows\n".to_vec())
             .child(child(1, b"x\n"))
-            .child(child(0, &vec![b'y'; STDOUT_BYTES + 10]))
+            .child(child(0, &vec![b'y'; 5 * 1024 * 1024]))
             .call("python.eval", program(&body))
             .expect("component invocation");
         assert_eq!(real.status, 0, "{}", real.stderr);
         let local = Native::<PythonProvider>::new()
             .stdin(b"rows\n".to_vec())
             .child(child(1, b"x\n"))
-            .child(child(0, &vec![b'y'; STDOUT_BYTES + 10]));
+            .child(child(0, &vec![b'y'; 5 * 1024 * 1024]));
         let native_output = native(&local, &body);
         assert_eq!(answer(&real.stdout), native_output);
         assert_eq!(
             native_output,
-            json!({"returncode": 1, "stdout": "x\n", "stderr": "", "truncated": false, "big": [STDOUT_BYTES, true]}),
+            json!({"returncode": 1, "stdout": "x\n", "stderr": "", "truncated": false, "big": [CHILD_STDOUT_BYTES, true]}),
             "{native_output}"
         );
         assert_eq!(real.children, local.children());

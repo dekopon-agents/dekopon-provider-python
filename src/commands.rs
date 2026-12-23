@@ -13,10 +13,17 @@ Every HTTP call is constrained by the host invocation grant; no credentials,
 redirects, retries, sockets, filesystem, or input().
 dekopon_subshell.run(script, stdin=None|INHERIT) runs a child Dekopon shell
 script under this invocation's grants and returns CompletedRun(returncode,
-stdout, stderr, truncated); stdout is capped at 65,536 bytes. INHERIT hands the
-child the rest of this invocation's stdin; do not read parent stdin afterwards.
-Non-empty child stdout ends in a newline; child stderr is empty in core 0.33;
-a child panic returns status 70, and nonzero status is returned, not raised.
+stdout, stderr, truncated). stdout is capped at 4 MiB (4,194,304 bytes) and
+truncated says when there was more; stderr is capped at 65,536 bytes.
+There is no open(): read a saved file with run(\"fs cat PATH\").stdout, for example
+  import json, dekopon_subshell
+  rows = json.loads(dekopon_subshell.run(\"fs cat big.json\").stdout)
+It needs the same fs grant as fs cat in the shell. Print only what you need from it.
+INHERIT hands the child the rest of this invocation's stdin; do not read parent
+stdin afterwards. Non-empty child stdout ends in a newline. Child stderr is usually
+empty: a command's own error text arrives in stdout, and stderr says when the host
+dropped output past 8 MiB. A child panic returns status 70, and nonzero status is
+returned, not raised.
 No input= bytes or OS subprocess is available.
 `random` and `secrets` draw from the broker's OS entropy. No hashlib, hmac or ssl: do cryptography with credentials in a provider, not a script. Anything a script prints reaches the model and the trace.";
 #[cfg(not(feature = "http"))]
@@ -327,6 +334,10 @@ mod tests {
             "INHERIT",
             "status 70",
             "No input= bytes",
+            "stdout is capped at 4 MiB (4,194,304 bytes)",
+            "stderr is capped at 65,536 bytes",
+            "There is no open()",
+            "json.loads(dekopon_subshell.run(\"fs cat big.json\").stdout)",
         ] {
             assert!(stdout.contains(phrase), "{phrase}");
         }
