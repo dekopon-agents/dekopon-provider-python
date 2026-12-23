@@ -1,5 +1,8 @@
 pub(crate) const SCRIPT_BYTES: usize = 65_536;
+/// Text a script prints, which a model reads, and a child script's stderr.
 pub(crate) const STDOUT_BYTES: usize = 65_536;
+/// A child script's stdout, which only the calling script reads.
+pub(crate) const CHILD_STDOUT_BYTES: usize = 4 * 1_048_576;
 pub(crate) const YAML_BYTES: usize = 65_536;
 pub(crate) const SAFE_VALUE_BYTES: usize = 131_072;
 pub(crate) const DIAGNOSTIC_BYTES: usize = 2_048;

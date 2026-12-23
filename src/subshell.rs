@@ -6,9 +6,13 @@ use rustpython_vm::{
 };
 
 use dekopon_provider_sdk::provider::{ChildStdin, Spawn};
-use std::{cell::RefCell, io::Read};
+use std::{
+    cell::RefCell,
+    collections::TryReserveError,
+    io::{ErrorKind, Read},
+};
 
-use crate::limits::{SCRIPT_BYTES, STDOUT_BYTES};
+use crate::limits::{CHILD_STDOUT_BYTES, SCRIPT_BYTES, STDOUT_BYTES};
 
 thread_local! {
     static INVOCATION_SPAWN: RefCell<Option<Spawn>> = const { RefCell::new(None) };
@@ -32,32 +36,40 @@ pub(crate) fn with_spawn<R>(spawn: Spawn, f: impl FnOnce() -> R) -> R {
     f()
 }
 
-fn bounded_utf8(mut raw: Vec<u8>, limit: usize) -> (String, bool) {
-    let mut truncated = raw.len() > limit;
-    raw.truncate(limit);
-    if truncated
-        && let Err(error) = std::str::from_utf8(&raw)
-        && error.error_len().is_none()
-    {
-        raw.truncate(error.valid_up_to());
-    }
-    let mut text = String::from_utf8_lossy(&raw).into_owned();
-    if text.len() > limit {
-        let mut boundary = limit;
-        while !text.is_char_boundary(boundary) {
-            boundary -= 1;
+/// `raw` as text with U+FFFD for what is not UTF-8, cut at a character's edge, and whether it was
+/// cut. The text is sized before it is made: replacements can triple a few megabytes.
+fn bounded_utf8(raw: &[u8], limit: usize) -> Result<(String, bool), TryReserveError> {
+    let pieces = || {
+        raw.utf8_chunks().flat_map(|chunk| {
+            let replacement = if chunk.invalid().is_empty() {
+                ""
+            } else {
+                "\u{fffd}"
+            };
+            [chunk.valid(), replacement]
+        })
+    };
+    let length: usize = pieces().map(str::len).sum();
+    let mut text = String::new();
+    text.try_reserve_exact(length.min(limit))?;
+    for piece in pieces() {
+        let room = limit - text.len();
+        text.push_str(&piece[..piece.floor_char_boundary(room)]);
+        if piece.len() > room {
+            break;
         }
-        text.truncate(boundary);
-        truncated = true;
     }
-    (text, truncated)
+    Ok((text, length > limit))
 }
 
 #[rustpython_vm::pymodule(name = "dekopon_subshell")]
 pub(crate) mod subshell_module {
     use super::*;
     use rustpython_vm::{
-        FromArgs, PyObjectRef, PyRef, builtins::PyUtf8StrRef, class::PyClassImpl, pyclass,
+        FromArgs, PyObjectRef, PyRef,
+        builtins::{PyStrRef, PyUtf8StrRef},
+        class::PyClassImpl,
+        pyclass,
     };
 
     #[pyattr(name = "SubshellError", once)]
@@ -89,7 +101,7 @@ pub(crate) mod subshell_module {
     #[derive(Debug, PyPayload)]
     pub(crate) struct CompletedRun {
         returncode: u8,
-        stdout: String,
+        stdout: PyStrRef,
         stderr: String,
         truncated: bool,
     }
@@ -102,7 +114,7 @@ pub(crate) mod subshell_module {
         }
 
         #[pygetset]
-        fn stdout(&self) -> String {
+        fn stdout(&self) -> PyStrRef {
             self.stdout.clone()
         }
 
@@ -148,15 +160,25 @@ pub(crate) mod subshell_module {
                 .map_err(|failure| exception(vm, error(vm), &failure.to_string()))?;
             let mut raw = Vec::new();
             let read = (&mut child.stdout)
-                .take(STDOUT_BYTES as u64 + 1)
+                .take(CHILD_STDOUT_BYTES as u64 + 1)
                 .read_to_end(&mut raw);
             let exit = child.wait();
-            read.map_err(|_| exception(vm, error(vm), "child stdout could not be read"))?;
-            let (stdout, truncated) = bounded_utf8(raw, STDOUT_BYTES);
-            let (stderr, _) = bounded_utf8(exit.stderr.into_bytes(), STDOUT_BYTES);
+            let out_of_memory = || vm.new_memory_error("the script ran out of memory");
+            read.map_err(|failure| {
+                if failure.kind() == ErrorKind::OutOfMemory {
+                    out_of_memory()
+                } else {
+                    let message = format!("child stdout could not be read: {failure}");
+                    exception(vm, error(vm), &message)
+                }
+            })?;
+            let (stdout, truncated) =
+                bounded_utf8(&raw, CHILD_STDOUT_BYTES).map_err(|_| out_of_memory())?;
+            let (stderr, _) =
+                bounded_utf8(exit.stderr.as_bytes(), STDOUT_BYTES).map_err(|_| out_of_memory())?;
             Ok(CompletedRun {
                 returncode: exit.status,
-                stdout,
+                stdout: vm.ctx.new_str(stdout),
                 stderr,
                 truncated,
             })
@@ -170,6 +192,31 @@ fn exception(vm: &VirtualMachine, class: PyTypeRef, message: &str) -> PyBaseExce
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn text_is_cut_at_a_characters_edge_and_never_outgrows_the_limit() {
+        for (raw, limit, text, truncated) in [
+            (&b""[..], 4, "", false),
+            (b"abcd", 4, "abcd", false),
+            (b"abcde", 4, "abcd", true),
+            ("ab€".as_bytes(), 5, "ab€", false),
+            ("ab€".as_bytes(), 4, "ab", true),
+            // Nothing follows the cut, though the last character would fit.
+            (b"ab\xe2\x82\xac\xffc", 4, "ab", true),
+            // Each byte that is not UTF-8 becomes three.
+            (b"\xffab", 5, "\u{fffd}ab", false),
+            (b"\xff\xff", 6, "\u{fffd}\u{fffd}", false),
+            (b"\xff\xffa", 5, "\u{fffd}", true),
+            // What was read ends inside a character.
+            (b"abc\xe2\x82", 4, "abc", true),
+        ] {
+            assert_eq!(
+                super::bounded_utf8(raw, limit).unwrap(),
+                (text.to_owned(), truncated),
+                "{raw:?} {limit}"
+            );
+        }
+    }
+
     #[test]
     fn outside_invocation_run_has_no_spawn_handle() {
         std::thread::Builder::new()

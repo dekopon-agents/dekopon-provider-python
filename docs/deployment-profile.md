@@ -25,8 +25,9 @@ remains read-only; no storage rollout is included in this interim build. Spawn i
 shell script on the same invocation authority, not an OS process import; it supplies no
 new grants. With `INHERIT`, the child takes the rest of parent stdin (which may be read
 ahead); do not read parent stdin after it returns. Non-empty child stdout ends in a
-newline, stderr is empty in core 0.33.0, and a child panic returns status 70. The clocks are
-read through SDK handles only during invocation; metadata never reads a clock. The custom getrandom
+newline and is kept up to 4 MiB. Child stderr is usually empty: a command's own error text arrives
+in stdout, and stderr says when the host dropped output past 8 MiB. A child panic returns status
+70. The clocks are read through SDK handles only during invocation; metadata never reads a clock. The custom getrandom
 backend holds the random handle only while `python.eval` or `python.sqlite-eval` runs and has no fallback source. The
 RustPython hash seed remains fixed independently.
 
@@ -69,6 +70,11 @@ DEKOPON_PROVIDER_COMPONENT=$PWD/python-provider.wasm cargo test -p dekopon-pytho
 Both workloads passed at 64 MiB; 128 MiB was not run because the fallback condition did not
 occur. These outcomes are evidence for choosing host limits; they do not change any broker
 configuration or cut the toolkit. Host fuel, epoch deadline and memory traps remain host errors.
+
+`tests/memory_limits.rs` reads large child answers at the default 64 MiB per memory. Five 4 MiB
+reads in a row pass. A script can hold eight such answers at once, and a ninth raises
+`MemoryError`.
+
 The legacy v0.6.3 suites still cover small scripts, HTTP grants, sandbox
 restrictions, fuel and deadline refusal under their own test settings.
 

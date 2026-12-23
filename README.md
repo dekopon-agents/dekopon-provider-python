@@ -247,15 +247,27 @@ must authorize child execution and every child capability call. No shell command
 implicitly available: the example requires existing `gh` read and ripgrep grants and must not
 be run against production without those grants. `run` accepts a UTF-8 script of at most 65,536
 bytes, no `input=` bytes, and returns `CompletedRun(returncode, stdout, stderr, truncated)`.
-Child stdout is decoded with UTF-8 replacement and captured to 65,536 bytes at a character
-boundary; `truncated` reports stdout truncation. A nonzero exit is returned, not raised;
-a child panic reports status 70. Non-empty child output ends with a newline, and child
-`stderr` is empty in core 0.33.0. `stdin=None` supplies no stdin; `stdin=s.INHERIT` gives the
-child the **rest** of the parent's stdin. The host may read ahead, so do not read parent stdin
-after an inherited run. This is not a way to pass arbitrary bytes to a child.
+Child stdout is decoded with UTF-8 replacement and kept up to 4 MiB (4,194,304 bytes), cut at a
+character boundary; `truncated` reports that there was more. Child `stderr` keeps 65,536 bytes.
+A nonzero exit is returned, not raised; a child panic reports status 70. Non-empty child output
+ends with a newline. Child `stderr` is usually empty: a command's own error text arrives in
+`stdout`, and `stderr` says when the host dropped output past 8 MiB. `stdin=None` supplies no
+stdin; `stdin=s.INHERIT` gives the child the **rest** of the parent's stdin. The host may read
+ahead, so do not read parent stdin after an inherited run. This is not a way to pass arbitrary bytes to a child.
 `SubshellError` reports unavailable spawn authority, busy/refused child execution or a
 child-stdout read failure; invalid `stdin` types raise `TypeError`. No handle persists after
 the invocation.
+
+There is no `open`. Read a saved workspace file through `run`, which needs the same `fs` grant as
+`fs cat` in the shell:
+
+```python
+import json, dekopon_subshell as s
+rows = json.loads(s.run("fs cat big.json").stdout)
+print(len(rows))
+```
+
+What the script prints still has the 65,536-byte limit above, so print only what you need.
 
 ### Supported modules
 
