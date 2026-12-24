@@ -15,10 +15,17 @@ dekopon_subshell.run(script, stdin=None|INHERIT) runs a child Dekopon shell
 script under this invocation's grants and returns CompletedRun(returncode,
 stdout, stderr, truncated). stdout is capped at 4 MiB (4,194,304 bytes) and
 truncated says when there was more; stderr is capped at 65,536 bytes.
-There is no open(): read a saved file with run(\"fs cat PATH\").stdout, for example
+run_all([script, ...]) takes as long as the slowest script, not all of them in turn:
+it starts them side by side while job slots are free, one after another when none is,
+and returns their CompletedRun list in the order given, for example
   import json, dekopon_subshell
-  rows = json.loads(dekopon_subshell.run(\"fs cat big.json\").stdout)
-It needs the same fs grant as fs cat in the shell. Print only what you need from it.
+  for r in dekopon_subshell.run_all([\"fs cat a.json\", \"fs cat b.json\"]):
+      print(len(json.loads(r.stdout)) if r.returncode == 0 else r.stdout)
+A failed script does not raise: check each returncode. The scripts share the 4 MiB, and
+the largest output is cut first. Each call a script makes counts against the call budget.
+If this script's time runs out first, scripts already started go on as background jobs.
+There is no open(): read a saved file with run(\"fs cat PATH\").stdout. It needs the
+same fs grant as fs cat in the shell. Print only what you need from it.
 INHERIT hands the child the rest of this invocation's stdin; do not read parent
 stdin afterwards. Non-empty child stdout ends in a newline. Child stderr is usually
 empty: a command's own error text arrives in stdout, and stderr says when the host
@@ -337,7 +344,11 @@ mod tests {
             "stdout is capped at 4 MiB (4,194,304 bytes)",
             "stderr is capped at 65,536 bytes",
             "There is no open()",
-            "json.loads(dekopon_subshell.run(\"fs cat big.json\").stdout)",
+            "read a saved file with run(\"fs cat PATH\").stdout",
+            "run_all([script, ...])",
+            "in the order given",
+            "check each returncode",
+            "go on as background jobs",
         ] {
             assert!(stdout.contains(phrase), "{phrase}");
         }

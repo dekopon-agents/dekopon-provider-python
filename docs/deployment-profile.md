@@ -27,7 +27,8 @@ new grants. With `INHERIT`, the child takes the rest of parent stdin (which may 
 ahead); do not read parent stdin after it returns. Non-empty child stdout ends in a
 newline and is kept up to 4 MiB. Child stderr is usually empty: a command's own error text arrives
 in stdout, and stderr says when the host dropped output past 8 MiB. A child panic returns status
-70. The clocks are read through SDK handles only during invocation; metadata never reads a clock. The custom getrandom
+70. `run_all` starts the shell's background jobs from one child script; with no free job slot they
+run one after another. The clocks are read through SDK handles only during invocation; metadata never reads a clock. The custom getrandom
 backend holds the random handle only while `python.eval` or `python.sqlite-eval` runs and has no fallback source. The
 RustPython hash seed remains fixed independently.
 

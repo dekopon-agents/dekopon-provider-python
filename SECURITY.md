@@ -177,6 +177,9 @@ child stderr at 65,536 bytes; non-empty child output ends in a newline. Child st
 empty: a command's own error text arrives in stdout, and stderr says when the host dropped output
 past 8 MiB. A child panic is returned as status 70. Nonzero status is data, not a Python
 exception. Invalid stdin raises `TypeError`; absent/refused spawn or read failure raises `SubshellError`.
+`run_all(scripts)` sends its scripts as one child script that runs each as a background job of the
+shell, so it needs no authority beyond `run`'s. They share the 4 MiB. If the Python script's time
+runs out first, jobs already started go on under the shell's own job limits.
 
 ### Sticky host HTTP refusals
 

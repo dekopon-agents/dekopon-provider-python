@@ -258,14 +258,32 @@ ahead, so do not read parent stdin after an inherited run. This is not a way to 
 child-stdout read failure; invalid `stdin` types raise `TypeError`. No handle persists after
 the invocation.
 
-There is no `open`. Read a saved workspace file through `run`, which needs the same `fs` grant as
-`fs cat` in the shell:
+`run_all(scripts)` runs several child scripts and returns their `CompletedRun` list in the order
+given. It takes as long as the slowest, not all of them in turn:
 
 ```python
 import json, dekopon_subshell as s
-rows = json.loads(s.run("fs cat big.json").stdout)
-print(len(rows))
+for r in s.run_all(["fs cat a.json", "fs cat b.json"]):
+    print(len(json.loads(r.stdout)) if r.returncode == 0 else r.stdout)
 ```
+
+It sends one child script that starts each piece as one of the shell's own background jobs and
+waits for them, so the one-live-child rule holds. A piece that finds no free job slot runs in the
+foreground. Pieces that cannot share a script run one at a time: when one does not parse, when
+together they pass 65,536 bytes, or when there are more than 256.
+
+- A failed piece does not raise and does not hide the others: check each `returncode`.
+- The pieces of one script share 4 MiB of stdout. The largest output is cut first and has
+  `truncated` set.
+- If the shell stops before a piece's result comes back, for instance on a spent call budget or
+  when the pieces write more than the shell can hold (about 16 MB with its default limits), that
+  piece has a nonzero `returncode`, the shell's last output as `stdout`, and a `stderr` that says
+  so. It may have run, so it is not run again.
+- If the parent script's time runs out first, pieces already started go on as background jobs.
+- Each script has `run`'s size limit, and gets no stdin. A plain string raises `TypeError`.
+
+There is no `open`. Read a saved workspace file with `run("fs cat PATH").stdout`, which needs the
+same `fs` grant as `fs cat` in the shell.
 
 What the script prints still has the 65,536-byte limit above, so print only what you need.
 
