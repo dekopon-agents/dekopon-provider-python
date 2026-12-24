@@ -15,16 +15,18 @@ dekopon_subshell.run(script, stdin=None|INHERIT) runs a child Dekopon shell
 script under this invocation's grants and returns CompletedRun(returncode,
 stdout, stderr, truncated). stdout is capped at 4 MiB (4,194,304 bytes) and
 truncated says when there was more; stderr is capped at 65,536 bytes.
-run_all([script, ...]) takes as long as the slowest script, not all of them in turn:
-it starts them side by side while job slots are free, one after another when none is,
-and returns their CompletedRun list in the order given, for example
+run_all([script, ...]) runs scripts side by side, as many at a time as there are free
+job slots, and one after another when none is. It takes as long as the slowest, not all
+of them in turn, and returns their CompletedRun list in the order given, for example
   import json, dekopon_subshell
   for r in dekopon_subshell.run_all([\"fs cat a.json\", \"fs cat b.json\"]):
-      print(len(json.loads(r.stdout)) if r.returncode == 0 else r.stdout)
-Check each returncode first: a failed script does not raise, and a failed command's
-message arrives in stdout. The scripts share the 4 MiB, and the largest output is cut
-first. Each call a script makes counts against the call budget. If this script's time
-runs out first, scripts already started go on as background jobs.
+      whole = r.returncode == 0 and not r.truncated
+      print(len(json.loads(r.stdout)) if whole else r.stdout[:500])
+Check each returncode and truncated first: a failed script does not raise, and a failed
+command's message arrives in stdout. The scripts share the 4 MiB, and the largest output
+is cut first. Each call a script makes counts against the call budget; when it runs out,
+finished results still come back. If this script's time runs out first, scripts already
+started go on as background jobs.
 There is no open(): read a saved file with run(\"fs cat PATH\").stdout. It needs the
 same fs grant as fs cat in the shell. Print only what you need from it.
 INHERIT hands the child the rest of this invocation's stdin; do not read parent
@@ -355,7 +357,7 @@ mod tests {
             "read a saved file with run(\"fs cat PATH\").stdout",
             "run_all([script, ...])",
             "in the order given",
-            "Check each returncode first",
+            "Check each returncode and truncated first",
             "go on as background jobs",
             "some bytes were replaced",
         ] {

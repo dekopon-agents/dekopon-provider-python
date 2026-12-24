@@ -274,29 +274,33 @@ ahead, so do not read parent stdin after an inherited run. This is not a way to 
 child-stdout read failure; invalid `stdin` types raise `TypeError`. No handle persists after
 the invocation.
 
-`run_all(scripts)` runs several child scripts and returns their `CompletedRun` list in the order
-given. It takes as long as the slowest, not all of them in turn:
+`run_all(scripts)` runs several child scripts side by side and returns their `CompletedRun` list in
+the order given. It takes as long as the slowest, not all of them in turn:
 
 ```python
 import json, dekopon_subshell as s
 for r in s.run_all(["fs cat a.json", "fs cat b.json"]):
-    print(len(json.loads(r.stdout)) if r.returncode == 0 else r.stdout)
+    whole = r.returncode == 0 and not r.truncated
+    print(len(json.loads(r.stdout)) if whole else r.stdout[:500])
 ```
 
-It sends one child script that starts each piece as one of the shell's own background jobs and
-waits for them, so the one-live-child rule holds. A piece that finds no free job slot runs in the
-foreground. Pieces that cannot share a script run one at a time: when one does not parse, when
-together they pass 65,536 bytes, or when there are more than 256.
+It sends one child script that starts a background job of the shell for each script while job slots
+are free, waits for them, and prints what each did. With more scripts than free slots, the next
+child starts the rest, so there is never a second live child. When a child can start none, because
+no slot is free or a script does not parse, the first script runs as a child of its own.
 
-- A failed piece does not raise and does not hide the others: check each `returncode`.
-- The pieces of one script share 4 MiB of stdout. The largest output is cut first and has
+- A failed script does not raise and does not hide the others: check each `returncode`. When the
+  call budget runs out, the results that finished still come back.
+- All the results together keep 4 MiB of stdout text. The largest output is cut first and has
   `truncated` set.
-- If the shell stops before a piece's result comes back, for instance on a spent call budget or
-  when the pieces write more than the shell can hold (about 16 MB with its default limits), that
-  piece has a nonzero `returncode`, the shell's last output as `stdout`, and a `stderr` that says
-  so. It may have run, so it is not run again.
-- If the parent script's time runs out first, pieces already started go on as background jobs.
-- Each script has `run`'s size limit, and gets no stdin. A plain string raises `TypeError`.
+- No script is run twice. If the shell stops before a script's result comes back, that script has a
+  nonzero `returncode`, the shell's last output as `stdout`, and a `stderr` that says so. It may
+  have run. This happens when the scripts that run at the same time write more than the shell can
+  hold: 32 MiB with its default limits, or about 14 MiB from one of them. Small results still come
+  back.
+- If the parent script's time runs out first, scripts already started go on as background jobs.
+- Each script has `run`'s size limit, and gets no stdin. Files and variables are its own. A plain
+  string raises `TypeError`.
 
 There is no `open`. Read a saved workspace file through `run`, which needs the same `fs` grant as
 `fs cat` in the shell:
