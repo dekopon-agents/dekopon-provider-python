@@ -19,7 +19,7 @@ use dekopon_shell::{
 use serde_json::{Value, json};
 
 use super::side_by_side::{joined, would_not_parse};
-use crate::limits::{CHILD_STDOUT_BYTES, SCRIPT_BYTES};
+use crate::limits::{SCRIPT_BYTES, STDOUT_BYTES};
 
 const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -293,12 +293,12 @@ fn three_that_wait_for_each_other_all_finish() {
 #[test]
 fn results_keep_the_order_asked_when_the_scripts_end_in_reverse() {
     let shell = Shell::new(6);
-    let big = format!("after 1 b >/dev/null; big {}", CHILD_STDOUT_BYTES + 1000);
+    let big = format!("after 1 b >/dev/null; big {}", STDOUT_BYTES + 1000);
     assert_eq!(
         shell.run_all(&["after 2 a; exit 3", &big, "after 0 c"]),
         json!([
             [3, "a\n", "", false],
-            [0, CHILD_STDOUT_BYTES - "a\nc\n".len(), "", true],
+            [0, STDOUT_BYTES - "a\nc\n".len(), "", true],
             [0, "c\n", "", false]
         ])
     );
@@ -307,7 +307,7 @@ fn results_keep_the_order_asked_when_the_scripts_end_in_reverse() {
 
 #[test]
 fn each_script_keeps_its_own_result_with_many_slots_with_one_and_with_none() {
-    let big = format!("big {}", CHILD_STDOUT_BYTES + 1000);
+    let big = format!("big {}", STDOUT_BYTES + 1000);
     let scripts = [
         "echo one; exit 3",
         &big,
@@ -333,7 +333,7 @@ fn each_script_keeps_its_own_result_with_many_slots_with_one_and_with_none() {
         "dekopon-shell: command failed with status 1 and `set -e` is on",
         "dekopon-shell: arithmetic division by zero\n",
     ];
-    let room = CHILD_STDOUT_BYTES - small.map(str::len).iter().sum::<usize>();
+    let room = STDOUT_BYTES - small.map(str::len).iter().sum::<usize>();
     let expected = json!([
         [3, small[0], "", false],
         [0, room, "", true],
@@ -363,7 +363,7 @@ fn each_script_keeps_its_own_result_with_many_slots_with_one_and_with_none() {
 
 #[test]
 fn a_script_that_does_not_parse_fails_alone() {
-    let big = format!("big {}", CHILD_STDOUT_BYTES + 1000);
+    let big = format!("big {}", STDOUT_BYTES + 1000);
     for slots in [6, 0] {
         let ran = Shell::new(slots).run_all(&["echo a; exit 3", "echo 'b", &big, "echo c"]);
         let error = ran[1][1].as_str().unwrap();
@@ -373,7 +373,7 @@ fn a_script_that_does_not_parse_fails_alone() {
             json!([
                 [3, "a\n", "", false],
                 [2, error, "", false],
-                [0, CHILD_STDOUT_BYTES, "", true],
+                [0, STDOUT_BYTES, "", true],
                 [0, "c\n", "", false]
             ])
         );
@@ -465,6 +465,32 @@ fn a_shell_that_stops_early_fails_the_scripts_it_had_not_reported() {
 }
 
 #[test]
+fn replaced_bytes_are_reported_for_their_own_script_and_a_cut_character_is_not() {
+    let scripts = ["echo a", "echo b", "echo c"];
+    // Three bytes a character, so the cut does not fall on a character's edge.
+    let long = "€".repeat(STDOUT_BYTES / 3 + 1).into_bytes();
+    let (raw, left) = (b"\xff\n", STDOUT_BYTES - 2);
+    let mut stdout = [&b"2 0 1 0\n"[..], raw].concat();
+    stdout.extend(format!("{} 4 0 0\n", long.len()).bytes());
+    stdout.extend(&long[..left + 1]);
+    stdout.extend(b"end\n");
+    stdout.extend(format!("{} 0 2 0\nx", long.len()).bytes());
+    let child = ChildScript {
+        script: joined(&scripts).unwrap(),
+        stdout,
+        ..ChildScript::default()
+    };
+    assert_eq!(
+        python(&scripts, [child]),
+        json!([
+            [0, left / 3, "", true],
+            [0, "\u{fffd}\n", super::REPLACED, false],
+            [0, "", "", true]
+        ])
+    );
+}
+
+#[test]
 fn scripts_too_long_or_too_many_to_join_run_one_at_a_time() {
     let long = format!("echo {}", "x".repeat(SCRIPT_BYTES / 2));
     for (scripts, python) in [
@@ -488,7 +514,7 @@ fn scripts_too_long_or_too_many_to_join_run_one_at_a_time() {
 fn the_component_reads_a_full_answer_as_the_native_build_does() {
     let component = std::env::var_os("DEKOPON_PROVIDER_COMPONENT")
         .expect("DEKOPON_PROVIDER_COMPONENT must point at freshly built component");
-    let big = format!("big {}", CHILD_STDOUT_BYTES + 1000);
+    let big = format!("big {}", STDOUT_BYTES + 1000);
     let scripts = ["echo a", &big, "exit 3"];
     let script = joined(&scripts).unwrap();
     let child = Shell::new(6).child(&script);
@@ -500,7 +526,7 @@ fn the_component_reads_a_full_answer_as_the_native_build_does() {
     assert_eq!(real.status, 0, "{}", real.stderr);
     let real: Value = serde_json::from_slice(&real.stdout).unwrap();
     assert_eq!(real, python(&scripts, [child]));
-    assert_eq!(real[1], json!([0, CHILD_STDOUT_BYTES - 2, "", true]));
+    assert_eq!(real[1], json!([0, STDOUT_BYTES - 2, "", true]));
 }
 
 #[test]

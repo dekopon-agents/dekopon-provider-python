@@ -228,6 +228,7 @@ pub(crate) fn install(vm: &VirtualMachine, sql: bool) -> PyResult<ClosedIntrospe
     let collections = vm.import("collections", 0)?;
     collections.set_attr("heapq", vm.import("heapq", 0)?, vm)?;
 
+    let script_sys = vm.import("_dekopon_sys", 0)?;
     let policy = vm.import("_dekopon_policy", 0)?;
     let guarded_import = policy.get_attr("guarded_import", vm)?;
 
@@ -312,12 +313,18 @@ pub(crate) fn install(vm: &VirtualMachine, sql: bool) -> PyResult<ClosedIntrospe
     for (name, module) in public_modules {
         public_registry.set_item(name, module, vm)?;
     }
+    // Only here: earlier, it would take the real `sys`'s place among `denied_modules`, and references
+    // to that one would stay in the loaded modules.
+    public_registry.set_item("sys", script_sys, vm)?;
     vm.sys_module.set_attr("modules", public_registry, vm)?;
     Ok(closed)
 }
 
 pub(crate) fn is_allowed_module(name: &str) -> bool {
-    ALLOWED_MODULES.contains(&name) || (name == "sqlite3" && crate::sqlite::active())
+    // `sys` is this provider's own small module, never the interpreter's.
+    ALLOWED_MODULES.contains(&name)
+        || name == "sys"
+        || (name == "sqlite3" && crate::sqlite::active())
 }
 
 #[cfg(test)]
@@ -347,6 +354,7 @@ mod tests {
             "dekopon_requests",
             "dekopon_subshell",
             "dekopon_numeric",
+            "sys",
         ] {
             assert!(is_allowed_module(allowed), "{allowed}");
         }
@@ -384,7 +392,7 @@ mod tests {
         for denied in [
             "re._parser",
             "json.decoder",
-            "sys",
+            "_dekopon_sys",
             "os",
             "hashlib",
             "hmac",

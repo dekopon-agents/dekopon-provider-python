@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 
 const CHILD_STDOUT_BYTES: usize = 4 * 1024 * 1024;
-const PRINTED_BYTES: usize = 65_536;
+const STDERR_BYTES: usize = 65_536;
 const PIPELINE: &str = "gh pr list -R dekopon-agents/dekopon | rg x";
 
 fn program(body: &str) -> Value {
@@ -78,7 +78,7 @@ fn child_output_is_capped_on_a_utf8_boundary_and_flagged() {
         // Three bytes a character, so neither cap falls on a character's edge.
         let local = Native::<PythonProvider>::new()
             .child(ChildScript {
-                stderr: "€".repeat(PRINTED_BYTES),
+                stderr: "€".repeat(STDERR_BYTES),
                 ..child(0, "€".repeat(5 * 1024 * 1024 / 3).as_bytes())
             })
             .child(child(0, &vec![b'a'; CHILD_STDOUT_BYTES]))
@@ -95,7 +95,7 @@ fn child_output_is_capped_on_a_utf8_boundary_and_flagged() {
                 CHILD_STDOUT_BYTES - 1,
                 true,
                 true,
-                PRINTED_BYTES - 1,
+                STDERR_BYTES - 1,
                 CHILD_STDOUT_BYTES,
                 false,
                 CHILD_STDOUT_BYTES,
@@ -107,7 +107,7 @@ fn child_output_is_capped_on_a_utf8_boundary_and_flagged() {
 }
 
 #[test]
-fn a_1_mib_json_answer_parses_and_printing_it_is_still_cut() {
+fn a_1_mib_json_answer_parses_and_prints_whole() {
     let component = PathBuf::from(std::env::var_os("DEKOPON_PROVIDER_COMPONENT").unwrap());
     let rows: Vec<Value> = (0..16_000)
         .map(|n| json!({"number": n, "title": format!("row {n} é"), "state": "open", "head": format!("sha{n}")}))
@@ -130,11 +130,38 @@ fn a_1_mib_json_answer_parses_and_printing_it_is_still_cut() {
         answer(&parsed),
         json!([stdout.len(), false, rows.len(), rows.last()])
     );
-    let printed = run(&format!("print(s.run({PIPELINE:?}).stdout[:100000])"));
-    let notice = format!("\n[stdout truncated at {PRINTED_BYTES} bytes]\n");
-    let text = printed.strip_suffix(notice.as_bytes()).expect("a notice");
-    assert!(stdout.starts_with(text));
-    assert!((PRINTED_BYTES - 1..=PRINTED_BYTES).contains(&text.len()));
+    let printed = run(&format!("print(s.run({PIPELINE:?}).stdout, end='')"));
+    assert!(printed == stdout, "{} bytes", printed.len());
+}
+
+#[test]
+fn a_childs_bytes_that_are_not_utf_8_are_reported_in_stderr() {
+    let component = PathBuf::from(std::env::var_os("DEKOPON_PROVIDER_COMPONENT").unwrap());
+    let note = "output was not UTF-8; some bytes were replaced";
+    let run = |stdout: &[u8], stderr: &str| {
+        let output = Harness::<PythonProvider>::get(&component)
+            .child(ChildScript {
+                stderr: stderr.to_owned(),
+                ..child(0, stdout)
+            })
+            .call(
+                "python.eval",
+                program(&format!(
+                    "r = s.run({PIPELINE:?})\nprint(json.dumps([r.stdout, r.stderr]))"
+                )),
+            )
+            .expect("component invocation");
+        assert_eq!(output.status, 0, "{}", output.stderr);
+        answer(&output.stdout)
+    };
+    assert_eq!(run(b"caf\xe9\n", ""), json!(["caf\u{fffd}\n", note]));
+    assert_eq!(
+        run(b"caf\xe9\n", "slow\n"),
+        json!(["caf\u{fffd}\n", format!("slow\n{note}")])
+    );
+    for text in ["café\n", "caf\u{fffd}\n"] {
+        assert_eq!(run(text.as_bytes(), ""), json!([text, ""]));
+    }
 }
 
 #[test]
@@ -187,7 +214,7 @@ fn subshell_errors_and_closed_imports() {
             let refused = failure(&local, &format!("s.run_all({scripts})"));
             assert!(refused.starts_with("TypeError: "), "{refused}");
         }
-        for module in ["subprocess", "os", "sys", "socket", "ctypes"] {
+        for module in ["subprocess", "os", "socket", "ctypes"] {
             let denied = failure(&local, &format!("import {module}"));
             assert!(denied.starts_with("ImportError: "), "{module}: {denied}");
         }

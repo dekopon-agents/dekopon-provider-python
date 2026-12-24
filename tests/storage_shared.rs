@@ -550,6 +550,35 @@ async fn built_python_and_turso_cross_read_persisted_rows_both_directions() {
         assert_eq!(output.stdout, stdout.as_bytes());
         assert_eq!(output.stderr, stderr);
     }
+    for (ending, status, stderr) in [
+        ("sys.exit()", 0, ""),
+        ("raise SystemExit(3)", 3, "\n"),
+        ("sys.exit('no rows')", 1, "no rows\n"),
+        ("print('why', file=sys.stderr)", 0, "why\n"),
+        (
+            "sys.modules",
+            1,
+            "AttributeError: module 'sys' has no attribute 'modules' here, only exit, stdout and stderr\n",
+        ),
+    ] {
+        let output = python_run(
+            "python.sqlite-eval",
+            python(&format!("import sqlite3, sys\nprint(1)\n{ending}")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(output.status, status, "{output:?}");
+        assert_eq!(output.stdout, b"1\n");
+        assert_eq!(output.stderr, stderr);
+    }
+    let output = python_run(
+        "python.sqlite-eval",
+        python("import sqlite3, sys\nsys.stderr.write('x' * 65536)\nsys.exit('no rows')"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(output.status, 1);
+    assert!(output.stderr.ends_with("x\n[stderr truncated]\nno rows\n"));
     let turso = |statements: &[&str]| json!({"statements":statements});
     let run = |provider, capability, input| call(&registry, &host, provider, capability, input);
     let p = run("python", "python.sqlite-eval", python("import sqlite3\nc=sqlite3.connect()\nc.execute('CREATE TABLE note (id INTEGER PRIMARY KEY, body TEXT)')\nc.execute('INSERT INTO note (body) VALUES (?)', ('from python',))\nc.commit()\nc.close()"))

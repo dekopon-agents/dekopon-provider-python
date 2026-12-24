@@ -12,7 +12,7 @@ use std::{
     io::{ErrorKind, Read},
 };
 
-use crate::limits::{CHILD_STDOUT_BYTES, SCRIPT_BYTES, STDOUT_BYTES};
+use crate::limits::{SCRIPT_BYTES, STDERR_BYTES, STDOUT_BYTES};
 
 mod side_by_side;
 
@@ -48,9 +48,19 @@ pub(crate) fn with_spawn<R>(spawn: Spawn, f: impl FnOnce() -> R) -> R {
     f()
 }
 
-/// `raw` as text with U+FFFD for what is not UTF-8, cut at a character's edge, and whether it was
-/// cut. The text is sized before it is made: replacements can triple a few megabytes.
-fn bounded_utf8(raw: &[u8], limit: usize) -> Result<(String, bool), TryReserveError> {
+const REPLACED: &str = "output was not UTF-8; some bytes were replaced";
+
+#[derive(Debug, Eq, PartialEq)]
+struct BoundedText {
+    text: String,
+    truncated: bool,
+    /// `text` has a U+FFFD that stands for bytes that were not UTF-8.
+    replaced: bool,
+}
+
+/// `raw` as text with U+FFFD for what is not UTF-8, cut at a character's edge. The text is sized
+/// before it is made: replacements can triple a few megabytes.
+fn bounded_utf8(raw: &[u8], limit: usize) -> Result<BoundedText, TryReserveError> {
     let pieces = || {
         raw.utf8_chunks().flat_map(|chunk| {
             let replacement = if chunk.invalid().is_empty() {
@@ -58,20 +68,39 @@ fn bounded_utf8(raw: &[u8], limit: usize) -> Result<(String, bool), TryReserveEr
             } else {
                 "\u{fffd}"
             };
-            [chunk.valid(), replacement]
+            [(chunk.valid(), false), (replacement, true)]
         })
     };
-    let length: usize = pieces().map(str::len).sum();
+    let length: usize = pieces().map(|(piece, _)| piece.len()).sum();
     let mut text = String::new();
     text.try_reserve_exact(length.min(limit))?;
-    for piece in pieces() {
-        let room = limit - text.len();
-        text.push_str(&piece[..piece.floor_char_boundary(room)]);
-        if piece.len() > room {
+    let mut replaced = false;
+    for (piece, replacement) in pieces() {
+        let kept = &piece[..piece.floor_char_boundary(limit - text.len())];
+        text.push_str(kept);
+        replaced |= replacement && !kept.is_empty();
+        if kept.len() < piece.len() {
             break;
         }
     }
-    Ok((text, length > limit))
+    Ok(BoundedText {
+        text,
+        truncated: length > limit,
+        replaced,
+    })
+}
+
+/// A child's stderr, and a last line when its stdout is not what the child wrote.
+fn child_stderr(raw: &str, replaced: bool) -> Result<String, TryReserveError> {
+    if !replaced {
+        return Ok(bounded_utf8(raw.as_bytes(), STDERR_BYTES)?.text);
+    }
+    let mut text = bounded_utf8(raw.as_bytes(), STDERR_BYTES - REPLACED.len() - 1)?.text;
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(REPLACED);
+    Ok(text)
 }
 
 #[rustpython_vm::pymodule(name = "dekopon_subshell")]
@@ -161,7 +190,7 @@ pub(crate) mod subshell_module {
                 return Err(vm.new_type_error("stdin must be None or dekopon_subshell.INHERIT"));
             }
         };
-        completed(&spawn(script, stdin, CHILD_STDOUT_BYTES, vm)?, vm)
+        completed(&spawn(script, stdin, STDOUT_BYTES, vm)?, STDOUT_BYTES, vm)
     }
 
     #[pyfunction]
@@ -180,12 +209,7 @@ pub(crate) mod subshell_module {
         }
         if let Some(script) = side_by_side::joined(&scripts) {
             // Past the pieces' own output there is a short header for each.
-            let child = spawn(
-                &script,
-                ChildStdin::None,
-                CHILD_STDOUT_BYTES + SCRIPT_BYTES,
-                vm,
-            )?;
+            let child = spawn(&script, ChildStdin::None, STDOUT_BYTES + SCRIPT_BYTES, vm)?;
             if !side_by_side::would_not_parse(child.status, &child.stdout) {
                 return split(&child, scripts.len(), vm);
             }
@@ -193,8 +217,8 @@ pub(crate) mod subshell_module {
         scripts
             .into_iter()
             .map(|script| {
-                let child = spawn(script, ChildStdin::None, CHILD_STDOUT_BYTES, vm)?;
-                Ok(completed(&child, vm)?.into_pyobject(vm))
+                let child = spawn(script, ChildStdin::None, STDOUT_BYTES, vm)?;
+                Ok(completed(&child, STDOUT_BYTES, vm)?.into_pyobject(vm))
             })
             .collect()
     }
@@ -210,6 +234,7 @@ pub(crate) mod subshell_module {
                     stdout: rest.to_vec(),
                     stderr: format!("{}{NO_RESULT}", child.stderr),
                 },
+                STDOUT_BYTES,
                 vm,
             )?;
             Some(lost.into_pyobject(vm))
@@ -222,19 +247,22 @@ pub(crate) mod subshell_module {
                 let Some(piece) = piece else {
                     return lost.clone().map(Ok);
                 };
-                let mut stdout = [piece.stdout, piece.end].concat();
-                if !piece.cut && stdout.last().is_some_and(|last| *last != b'\n') {
-                    stdout.push(b'\n');
+                let mut stdout = piece.stdout.to_vec();
+                let mut limit = piece.limit;
+                // More than the limit is a cut answer, and `completed` drops what is past it.
+                if stdout.len() <= limit {
+                    stdout.extend_from_slice(piece.end);
+                    if stdout.last().is_some_and(|last| *last != b'\n') {
+                        stdout.push(b'\n');
+                    }
+                    limit += piece.end.len() + 1;
                 }
                 let ran = Child {
                     status: piece.status,
                     stdout,
                     stderr: child.stderr.clone(),
                 };
-                Some(completed(&ran, vm).map(|mut run| {
-                    run.truncated |= piece.cut;
-                    run.into_pyobject(vm)
-                }))
+                Some(completed(&ran, limit, vm).map(|run| run.into_pyobject(vm)))
             })
             .collect()
     }
@@ -283,16 +311,14 @@ pub(crate) mod subshell_module {
         })
     }
 
-    fn completed(child: &Child, vm: &VirtualMachine) -> PyResult<CompletedRun> {
-        let (stdout, truncated) =
-            bounded_utf8(&child.stdout, CHILD_STDOUT_BYTES).map_err(|_| out_of_memory(vm))?;
-        let (stderr, _) =
-            bounded_utf8(child.stderr.as_bytes(), STDOUT_BYTES).map_err(|_| out_of_memory(vm))?;
+    fn completed(child: &Child, limit: usize, vm: &VirtualMachine) -> PyResult<CompletedRun> {
+        let stdout = bounded_utf8(&child.stdout, limit).map_err(|_| out_of_memory(vm))?;
+        let stderr = child_stderr(&child.stderr, stdout.replaced).map_err(|_| out_of_memory(vm))?;
         Ok(CompletedRun {
             returncode: child.status,
-            stdout: vm.ctx.new_str(stdout),
+            stdout: vm.ctx.new_str(stdout.text),
             stderr,
-            truncated,
+            truncated: stdout.truncated,
         })
     }
 }
@@ -312,26 +338,56 @@ mod shell_tests;
 mod tests {
     #[test]
     fn text_is_cut_at_a_characters_edge_and_never_outgrows_the_limit() {
-        for (raw, limit, text, truncated) in [
-            (&b""[..], 4, "", false),
-            (b"abcd", 4, "abcd", false),
-            (b"abcde", 4, "abcd", true),
-            ("ab€".as_bytes(), 5, "ab€", false),
-            ("ab€".as_bytes(), 4, "ab", true),
+        for (raw, limit, text, truncated, replaced) in [
+            (&b""[..], 4, "", false, false),
+            (b"abcd", 4, "abcd", false, false),
+            (b"abcde", 4, "abcd", true, false),
+            ("ab€".as_bytes(), 5, "ab€", false, false),
+            ("ab€".as_bytes(), 4, "ab", true, false),
             // Nothing follows the cut, though the last character would fit.
-            (b"ab\xe2\x82\xac\xffc", 4, "ab", true),
+            (b"ab\xe2\x82\xac\xffc", 4, "ab", true, false),
             // Each byte that is not UTF-8 becomes three.
-            (b"\xffab", 5, "\u{fffd}ab", false),
-            (b"\xff\xff", 6, "\u{fffd}\u{fffd}", false),
-            (b"\xff\xffa", 5, "\u{fffd}", true),
-            // What was read ends inside a character.
-            (b"abc\xe2\x82", 4, "abc", true),
+            (b"\xffab", 5, "\u{fffd}ab", false, true),
+            (b"\xff\xff", 6, "\u{fffd}\u{fffd}", false, true),
+            (b"\xff\xffa", 5, "\u{fffd}", true, true),
+            // What was read ends inside a character, which is a cut and not a replacement.
+            (b"abc\xe2\x82", 4, "abc", true, false),
+            (b"ab\xf0\x9f\xa6", 4, "ab", true, false),
+            // The child wrote this U+FFFD itself.
+            ("\u{fffd}a".as_bytes(), 4, "\u{fffd}a", false, false),
         ] {
             assert_eq!(
                 super::bounded_utf8(raw, limit).unwrap(),
-                (text.to_owned(), truncated),
+                super::BoundedText {
+                    text: text.to_owned(),
+                    truncated,
+                    replaced
+                },
                 "{raw:?} {limit}"
             );
+        }
+    }
+
+    #[test]
+    fn the_note_about_replaced_bytes_survives_a_full_stderr() {
+        let limit = super::STDERR_BYTES;
+        for (raw, replaced, text) in [
+            (String::new(), false, String::new()),
+            (String::new(), true, super::REPLACED.to_owned()),
+            ("a\n".to_owned(), true, format!("a\n{}", super::REPLACED)),
+            ("a".to_owned(), true, format!("a\n{}", super::REPLACED)),
+            ("a".repeat(limit + 1), false, "a".repeat(limit)),
+            (
+                "a".repeat(limit),
+                true,
+                format!(
+                    "{}\n{}",
+                    "a".repeat(limit - super::REPLACED.len() - 1),
+                    super::REPLACED
+                ),
+            ),
+        ] {
+            assert_eq!(super::child_stderr(&raw, replaced).unwrap(), text);
         }
     }
 

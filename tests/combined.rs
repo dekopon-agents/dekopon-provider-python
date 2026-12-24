@@ -76,7 +76,7 @@ import json; print(json.dumps({'sum':n.vector_add([1.,2.],[3.,4.]), 'dot':n.dot(
     );
     for script in [
         "import os",
-        "import sys",
+        "import sys\nsys.modules",
         "import hashlib",
         "import socket",
         "import json.decoder",
@@ -165,7 +165,7 @@ fn default_component_has_numeric_time_and_denies_tables_and_escape() {
         "open('/tmp/escape')",
         "import socket",
         "import os",
-        "import sys",
+        "import sys\nsys.modules",
         "import json.decoder",
         "().__class__.__base__.__subclasses__()",
     ] {
@@ -244,7 +244,7 @@ print(json.dumps([math.sqrt(4), collections.deque([1,2]).pop(),
                 let output = failure(script);
                 assert!(output.starts_with("ImportError: "), "{script}: {output}");
             }
-            for name in ["os", "sys", "socket", "subprocess"] {
+            for name in ["os", "socket", "subprocess"] {
                 let output = failure(&format!("import {name}"));
                 assert!(output.starts_with("ImportError: "), "{output}");
             }

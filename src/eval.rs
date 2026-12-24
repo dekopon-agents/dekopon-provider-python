@@ -1,5 +1,12 @@
+use std::num::NonZeroU8;
+
 use dekopon_provider_sdk::provider::Code;
-use rustpython_vm::{AsObject, Interpreter, Settings, VirtualMachine, compiler::Mode};
+use num_traits::ToPrimitive;
+use rustpython_vm::{
+    AsObject, Interpreter, PyResult, Settings, VirtualMachine,
+    builtins::{PyBaseExceptionRef, PyInt},
+    compiler::Mode,
+};
 
 use crate::{
     PythonError, capture,
@@ -11,10 +18,14 @@ use crate::{
 pub(crate) enum Completion {
     Done,
     SilentResult,
+    /// The script ended itself with this status.
+    Exited(NonZeroU8),
+    /// The script ended itself with this text for standard error, which is status 1.
+    ExitedSaying(capture::Captured),
 }
 
 pub(crate) struct Evaluation {
-    pub(crate) stdout: String,
+    pub(crate) streams: capture::Streams,
     pub(crate) completion: Result<Completion, PythonError>,
 }
 
@@ -27,11 +38,11 @@ pub(crate) fn evaluate_sql(script: &str) -> Evaluation {
 }
 
 fn evaluate_with_sql(script: &str, sql: bool) -> Evaluation {
-    capture::reset();
+    capture::take();
     let interpreter = interpreter_with_sql(sql);
     let completion = interpreter.enter(|vm| execute(script, vm, sql));
     Evaluation {
-        stdout: capture::take_stdout(),
+        streams: capture::take(),
         completion,
     }
 }
@@ -59,8 +70,7 @@ fn interpreter_with_sql(sql: bool) -> Interpreter {
     let builder = Interpreter::builder(settings);
     let mut definitions = rustpython_stdlib::stdlib_module_defs(&builder.ctx);
     definitions.extend([
-        crate::capture::stdout_module::module_def(&builder.ctx),
-        crate::capture::stderr_module::module_def(&builder.ctx),
+        crate::capture::sys_module::module_def(&builder.ctx),
         crate::policy::policy_module::module_def(&builder.ctx),
         crate::numeric::numeric_module::module_def(&builder.ctx),
         crate::time::time_module::module_def(&builder.ctx),
@@ -102,9 +112,16 @@ fn execute(script: &str, vm: &VirtualMachine, sql: bool) -> Result<Completion, P
     let code = vm
         .compile(script, Mode::Exec, "<python.eval>".to_owned())
         .map_err(|error| diagnostic("SyntaxError", &error.to_string()))?;
-    vm.run_code_obj(code, scope.clone()).map_err(error)?;
+    if let Err(exception) = vm.run_code_obj(code, scope.clone()) {
+        if !exception.fast_isinstance(vm.ctx.exceptions.system_exit) {
+            return Err(error(exception));
+        }
+        if let Some(completion) = exit(&exception, vm).map_err(error)? {
+            return Ok(completion);
+        }
+    }
 
-    if capture::is_empty()
+    if capture::nothing_printed()
         && scope
             .globals
             .get_item_opt("result", vm)
@@ -117,10 +134,30 @@ fn execute(script: &str, vm: &VirtualMachine, sql: bool) -> Result<Completion, P
     }
 }
 
-fn python_error(
-    exception: rustpython_vm::builtins::PyBaseExceptionRef,
-    vm: &VirtualMachine,
-) -> PythonError {
+/// How CPython ends on a `SystemExit`: an integer cut to a byte is the status, no code or `None` is
+/// success (`None` here), and anything else is written to standard error with status 1.
+fn exit(exit: &PyBaseExceptionRef, vm: &VirtualMachine) -> PyResult<Option<Completion>> {
+    let args = exit.args();
+    let text = match args.as_slice() {
+        [] => return Ok(None),
+        [code] if vm.is_none(code) => return Ok(None),
+        [code] => {
+            if let Some(code) = code.downcast_ref::<PyInt>() {
+                let status = code.as_bigint().to_i64().unwrap_or(-1) as u8;
+                return Ok(NonZeroU8::new(status).map(Completion::Exited));
+            }
+            code.str(vm)
+        }
+        _ => args.as_object().repr(vm),
+    };
+    // As CPython does, a value that cannot be shown still exits 1, and says nothing.
+    let Ok(text) = text else {
+        return Ok(Some(Completion::Exited(NonZeroU8::MIN)));
+    };
+    capture::exit_message(&text, vm).map(|message| Some(Completion::ExitedSaying(message)))
+}
+
+fn python_error(exception: PyBaseExceptionRef, vm: &VirtualMachine) -> PythonError {
     // Keep the original safe extraction: never invoke a guest formatting hook.
     let args = exception.args();
     let message = args
@@ -154,7 +191,7 @@ mod tests {
         let script = script.to_owned();
         let evaluation = on_python_thread(move || evaluate_on_current_thread(&script));
         evaluation.completion.unwrap();
-        serde_json::from_str(&evaluation.stdout).unwrap()
+        serde_json::from_str(&evaluation.streams.stdout.text).unwrap()
     }
 
     fn failure(script: &str) -> String {
@@ -506,7 +543,9 @@ print(json.dumps({
     fn denies_ambient_modules_and_removed_builtins() {
         for script in [
             "import os",
-            "import sys",
+            "import sys.modules",
+            "from sys import modules",
+            "from sys import *",
             "import hashlib",
             "import hmac",
             "import ssl",

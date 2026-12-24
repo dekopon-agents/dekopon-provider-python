@@ -2,7 +2,7 @@
 //! back what each one did.
 use std::fmt::Write;
 
-use crate::limits::{CHILD_STDOUT_BYTES, SCRIPT_BYTES};
+use crate::limits::{SCRIPT_BYTES, STDOUT_BYTES};
 
 /// The shell remembers this many finished jobs. A script with more could lose the first ones.
 const JOBS: usize = 256;
@@ -36,10 +36,10 @@ echo $(wc -c run_all_out_{n}) $(wc -c run_all_end_{n}) {n} $run_all_status >>run
     }
     let script = format!(
         "{starts}{waits}run_all_print() {{
-left={CHILD_STDOUT_BYTES}
+left={STDOUT_BYTES}
 while [ $# -gt 0 ]; do
 echo $1 $2 $3 $4
-head -c $left run_all_out_$3
+head -c $((left + 1)) run_all_out_$3
 cat run_all_end_$3
 left=$((left - $1))
 if [ $left -lt 0 ]; then left=0; fi
@@ -61,8 +61,10 @@ pub(super) fn would_not_parse(status: u8, stdout: &[u8]) -> bool {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Piece<'a> {
     pub(super) status: u8,
+    /// One byte more than `limit` when there was more.
     pub(super) stdout: &'a [u8],
-    pub(super) cut: bool,
+    /// What is left of the 4 MiB that the scripts share.
+    pub(super) limit: usize,
     /// What the shell said when it ended the job early.
     pub(super) end: &'a [u8],
 }
@@ -71,34 +73,33 @@ pub(super) struct Piece<'a> {
 pub(super) fn split(stdout: &[u8], count: usize) -> (Vec<Option<Piece<'_>>>, &[u8]) {
     let mut found = vec![None; count];
     let mut rest = stdout;
-    let mut left = CHILD_STDOUT_BYTES;
+    let mut left = STDOUT_BYTES;
     while let Some((index, piece, after)) = next(rest, left) {
         let Some(slot @ None) = found.get_mut(index) else {
             break;
         };
-        left -= piece.stdout.len();
+        left = left.saturating_sub(piece.stdout.len());
         *slot = Some(piece);
         rest = after;
     }
     (found, rest)
 }
 
-fn next(stdout: &[u8], left: usize) -> Option<(usize, Piece<'_>, &[u8])> {
+fn next(stdout: &[u8], limit: usize) -> Option<(usize, Piece<'_>, &[u8])> {
     let line = stdout.iter().position(|byte| *byte == b'\n')?;
     let mut words = str::from_utf8(&stdout[..line]).ok()?.splitn(4, ' ');
     let bytes: usize = words.next()?.parse().ok()?;
     let end = words.next()?.parse().ok()?;
     let index = words.next()?.parse().ok()?;
     let status = words.next()?.parse().ok()?;
-    let (stdout, rest) = stdout[line + 1..].split_at_checked(bytes.min(left))?;
+    let (stdout, rest) = stdout[line + 1..].split_at_checked(bytes.min(limit + 1))?;
     let (end, rest) = rest.split_at_checked(end)?;
-    let cut = stdout.len() < bytes;
     Some((
         index,
         Piece {
             status,
             stdout,
-            cut,
+            limit,
             end,
         },
         rest,
