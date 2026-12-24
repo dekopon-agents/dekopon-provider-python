@@ -151,19 +151,18 @@ done
     let mut fitted = 0;
     for (n, piece) in scripts.iter().take(JOBS).enumerate() {
         let before = script.len();
-        // `true` is there for a script that is empty or only a comment. The comment after it is a
-        // syntax error inside an open quote, which would otherwise close in a later script. Output
-        // past the limit is dropped in the job, because the parent holds what every job wrote. A
-        // script that ends with `exit` skips that, and so does more than the job could copy.
+        let (open, close) = brackets(n);
+        // `true` is there for a script that is empty or only a comment. Output past the limit is
+        // dropped in the job, because the parent holds what every job wrote. A script that ends
+        // with `exit` skips that, and so does more than the job could copy.
         _ = write!(
             script,
             r#"jobs 2>{own}_room >/dev/null
 case $(cat {own}_room) in "0 of "*) break;; esac
 echo {n}
-{{ {{ {{
+{{ {{ {open}{{
 true
 {piece}
-# ' ) " )
 }} >{own}_out_{n} 2>&1
 {own}_status=$?
 {own}_size=$(wc -c {own}_out_{n})
@@ -173,7 +172,7 @@ cat {own}_cut >{own}_out_{n}
 : >{own}_cut
 fi
 exit ${own}_status
-}} & }} >{own}_end_{n} 2>/dev/null
+{close}}} & }} >{own}_end_{n} 2>/dev/null
 {own}_jobs[{n}]=$!
 {own}_count={}
 "#,
@@ -187,6 +186,23 @@ exit ${own}_status
     }
     script.push_str(&finish);
     (fitted > 1).then_some(script)
+}
+
+/// What goes around the script at `index`, different for each. A here-document or a quote that one
+/// script leaves open can end in a later one, whose lines would then run in the first one's job and
+/// again in their own. The later one's brackets don't close the first one's, so nothing parses.
+fn brackets(index: usize) -> (String, String) {
+    let (mut open, mut close) = (String::new(), String::new());
+    for bit in 0..JOBS.ilog2() {
+        let (left, right) = if index >> bit & 1 == 0 {
+            ("{ ", "}; ")
+        } else {
+            ("if true; then ", "fi; ")
+        };
+        open.push_str(left);
+        close.insert_str(0, right);
+    }
+    (open, close)
 }
 
 /// What one job did.

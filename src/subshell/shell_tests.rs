@@ -470,6 +470,86 @@ fn a_stray_quote_does_not_close_in_another_script() {
 }
 
 #[test]
+fn a_here_document_left_open_does_not_run_another_script_twice() {
+    // The body of the second lacks its last newline, so its `EOF` is not on a line of its own.
+    let post = |n: usize, end: &str| format!("cat <<'EOF' >body\ntext {n}{end}EOF\nmeet 0 {n}");
+    let scripts = [post(1, "\n"), post(2, ""), post(3, "\n"), post(4, "\n")];
+    let scripts = scripts.each_ref().map(String::as_str);
+    for slots in [6, 1, 0] {
+        let shell = Shell::new(slots);
+        let ran = shell.run_all(&scripts);
+        let error = ran[1][1].as_str().unwrap();
+        assert!(error.contains("unterminated here-document"), "{error}");
+        assert_eq!(
+            ran,
+            json!([
+                [0, "met 1\n", "", false],
+                [2, error, "", false],
+                [0, "met 3\n", "", false],
+                [0, "met 4\n", "", false]
+            ]),
+            "{slots} slots"
+        );
+        assert_eq!(shell.update(|seen| seen.started), 3, "{slots} slots");
+    }
+}
+
+#[test]
+fn here_documents_that_end_run_side_by_side() {
+    let shell = Shell::new(6);
+    let scripts = [
+        "cat <<EOF >/dev/null\na\nEOF\nmeet 2 a",
+        "cat <<EOF >/dev/null\nb\nEOF\nmeet 2 b",
+    ];
+    let children = shell.children(&scripts);
+    assert_eq!(children.len(), 1);
+    assert_eq!(
+        python(&scripts, children),
+        json!([[0, "met a\n", "", false], [0, "met b\n", "", false]])
+    );
+}
+
+#[test]
+fn nothing_one_script_leaves_open_ends_in_another() {
+    let pairs = [
+        ("cat <<EOF", ": <<EOF\nEOF"),
+        ("cat <<-EOF", ": <<-EOF\n\tEOF"),
+        // These could end at a line of the joined script itself.
+        ("cat <<true", "true"),
+        ("cat <<'}'", "}"),
+        ("cat <<done", "done"),
+        ("echo 'a", "'"),
+        ("echo \"a", "\""),
+        ("echo `echo a", "`"),
+        ("echo $(echo a", ")"),
+        ("echo \"$(echo 'a", "')\""),
+        ("echo ${a", "}"),
+        ("echo $((1", "))"),
+        ("a=(1", ")"),
+        ("[[ a", "]]"),
+        ("{", "}"),
+        ("f() {", "}"),
+        ("if true; then", "fi"),
+        ("while true; do", "done"),
+        ("case a in", "esac"),
+        ("echo a \\", ""),
+    ];
+    std::thread::scope(|scope| {
+        for (open, close) in pairs {
+            scope.spawn(move || {
+                let close = format!("meet 0 x\n{close}\nmeet 0 y");
+                let scripts = [open, "meet 0 b", &close, "meet 0 d"];
+                let [many, none] = [6, 0].map(|slots| {
+                    let shell = Shell::new(slots);
+                    (shell.run_all(&scripts), shell.update(|seen| seen.started))
+                });
+                assert_eq!(many, none, "{open:?} {close:?}");
+            });
+        }
+    });
+}
+
+#[test]
 fn a_call_budget_that_runs_out_keeps_every_result_that_finished() {
     // Slots, scripts and calls left. A loop over `run` gets as many results as there are calls.
     for (slots, scripts, calls) in [(0, 10, 8), (6, 7, 6), (6, 30, 20), (1, 5, 3), (20, 10, 8)] {
