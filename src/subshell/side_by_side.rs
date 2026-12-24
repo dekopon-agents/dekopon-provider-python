@@ -18,7 +18,7 @@ const NO_RESULT: &str = "run_all: the shell stopped before this script's result 
 ///
 /// Each child starts as many of the waiting scripts as there are free job slots. When it starts
 /// none, because no slot is free or a script does not parse, the first runs as a child of its own.
-/// A script that was started is never run again.
+/// A script that was started, or may have been, is never run again.
 pub(super) fn gather(
     scripts: &[&str],
     mut run: impl FnMut(&str, usize) -> Result<Child, SpawnFailure>,
@@ -30,12 +30,21 @@ pub(super) fn gather(
         if let Some(script) = joined(&pieces) {
             // Past the scripts' own output there is a short header for each.
             let child = run(&script, STDOUT_BYTES + SCRIPT_BYTES)?;
-            let (started, rest) = split(&child.stdout, pieces.len());
+            let (mut started, rest) = split(&child.stdout, pieces.len());
+            // Only a script that found no free slot (0) or did not parse (2) surely started none.
+            // A shell that panics loses what it printed, and its jobs go on.
+            if started.is_empty() && !matches!(child.status, 0 | 2) {
+                started = (0..pieces.len()).map(|n| (n, None)).collect();
+            }
             for (n, piece) in &started {
                 let (size, answer) = match piece {
                     Some(piece) => piece.answer(&child.stderr)?,
                     None => {
-                        let stderr = format!("{}{NO_RESULT}", child.stderr);
+                        let mut stderr = child.stderr.clone();
+                        if !stderr.is_empty() && !stderr.ends_with('\n') {
+                            stderr.push('\n');
+                        }
+                        stderr.push_str(NO_RESULT);
                         let status = child.status.max(1);
                         let answer = Answer::read(status, rest, STDOUT_BYTES, &stderr)?;
                         (rest.len(), answer)
@@ -211,7 +220,7 @@ impl Piece<'_> {
     }
 }
 
-/// The started ones of `count` scripts, each with what it did if that came back, and whatever
+/// Those of `count` scripts that say they started, each with what it did if that came back, and whatever
 /// follows the last result.
 fn split(stdout: &[u8], count: usize) -> (BTreeMap<usize, Option<Piece<'_>>>, &[u8]) {
     let mut started = BTreeMap::new();

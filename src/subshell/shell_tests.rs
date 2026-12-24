@@ -625,6 +625,40 @@ fn a_shell_that_stops_early_fails_only_the_scripts_it_had_started() {
 }
 
 #[test]
+fn a_shell_that_stops_without_a_word_runs_nothing_again() {
+    let scripts = ["echo a", "echo b", "echo c"];
+    let why = "the shell panicked\nrun_all: the shell stopped before this script's result came back. It may have run; stdout is the shell's last output.\n";
+    for status in [70, 1, 124, 130] {
+        let failed = json!([status, "", why, false]);
+        // With one slot the first script has its result before the shell stops.
+        for (before, expected) in [
+            (vec![], json!([failed, failed, failed])),
+            (
+                vec![(0, "0\n2 2 0 0 0\na\n", "")],
+                json!([[0, "a\n", "", false], failed, failed]),
+            ),
+        ] {
+            let mut answers = before;
+            answers.push((status, "", "the shell panicked"));
+            let count = answers.len();
+            let mut answers = answers.into_iter();
+            let children = children(&scripts, |script| {
+                let (status, stdout, stderr) = answers.next().expect("no further child");
+                ChildScript {
+                    script: script.to_owned(),
+                    status,
+                    stdout: stdout.into(),
+                    stderr: stderr.to_owned(),
+                    ..ChildScript::default()
+                }
+            });
+            assert_eq!(children.len(), count);
+            assert_eq!(python(&scripts, children), expected);
+        }
+    }
+}
+
+#[test]
 fn replaced_bytes_are_reported_for_their_own_script_and_a_cut_character_is_not() {
     // Three bytes a character, so the cut does not fall on a character's edge.
     let long = "€".repeat(STDOUT_BYTES / 3 + 1).into_bytes();
