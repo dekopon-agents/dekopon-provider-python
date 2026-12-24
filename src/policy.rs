@@ -201,7 +201,7 @@ pub(crate) fn install(vm: &VirtualMachine, sql: bool) -> PyResult<ClosedIntrospe
         .map(|name| vm.import(name, 0).map(|module| (name, module)))
         .collect::<PyResult<Vec<_>>>()?;
     // Warm the numeric ABC caches for the supported scalars. Correctness no longer depends on
-    // this: the vendored _abc reads the native subclass list once type.__subclasses__ is gone.
+    // this: the RustPython fork's _abc reads the native subclass list once type.__subclasses__ is gone.
     // Never retain a callable that can restore or traverse the registry for a script.
     let numbers = vm.import("numbers", 0)?;
     let scalar_types = [
