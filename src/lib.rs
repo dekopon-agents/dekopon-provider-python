@@ -32,7 +32,7 @@ use std::{
     io::{Read, Write},
 };
 
-use crate::limits::SCRIPT_BYTES;
+use crate::limits::{DIAGNOSTIC_BYTES, SCRIPT_BYTES, STDERR_BYTES, STDOUT_BYTES};
 
 pub(crate) const COMMAND_WORD: &str = "python";
 
@@ -181,20 +181,89 @@ fn write_evaluation(evaluation: eval::Evaluation, out: &mut Stdout) -> Result<()
             format!("python output could not be written: {error}"),
         )
     };
-    out.write_all(evaluation.stdout.as_bytes())
-        .map_err(write_error)?;
-    if let eval::Completion::SilentResult = evaluation.completion? {
-        const HINT: &str =
-            "nothing was printed; result is no longer returned, so use print(result)\n";
-        // The SDK's Failure path writes stderr only for nonzero exits.
-        #[cfg(target_arch = "wasm32")]
-        dekopon_provider_sdk::export_bindings::dekopon::stdio::streams::write_stderr(HINT);
-        #[cfg(not(target_arch = "wasm32"))]
-        std::io::stderr()
-            .write_all(HINT.as_bytes())
-            .map_err(write_error)?;
+    let capture::Streams { stdout, stderr } = evaluation.streams;
+    let mut message = capture::Captured::default();
+    let (mut failure, mut ending) = match evaluation.completion {
+        Ok(eval::Completion::Done) => (None, String::new()),
+        Ok(eval::Completion::SilentResult) => (
+            None,
+            "nothing was printed; result is no longer returned, so use print(result)\n".to_owned(),
+        ),
+        Ok(eval::Completion::Exited(status)) => (
+            Some(Code::new("script-exit").exiting(status.get())),
+            String::new(),
+        ),
+        Ok(eval::Completion::ExitedSaying(text)) => {
+            message = text;
+            (Some(Code::new("script-exit")), String::new())
+        }
+        Err(error) => (Some(error.code), format!("{error}\n")),
+    };
+    if stdout.cut {
+        failure = Some(Code::new("output-truncated"));
+        ending.insert_str(
+            0,
+            &format!(
+                "[stdout truncated at {STDOUT_BYTES} bytes; print the rest from another python call]\n"
+            ),
+        );
     }
-    Ok(())
+    let mut stderr = stderr_text(stderr, &message, &ending, failure.is_some());
+
+    let written = out.write_all(stdout.text.as_bytes());
+    if let (Some(code), Ok(())) = (failure, &written) {
+        // The SDK writes a failure's message and a newline.
+        if stderr.ends_with('\n') {
+            stderr.pop();
+        }
+        return Err(PythonError::new(code, stderr));
+    }
+    // Nor does it write one for a success, or once the reader of stdout has gone.
+    #[cfg(target_arch = "wasm32")]
+    dekopon_provider_sdk::export_bindings::dekopon::stdio::streams::write_stderr(&stderr);
+    #[cfg(not(target_arch = "wasm32"))]
+    std::io::stderr()
+        .write_all(stderr.as_bytes())
+        .map_err(write_error)?;
+    written.map_err(write_error)
+}
+
+/// What the script wrote to standard error, then the message it exited with, then `ending` on lines
+/// of its own. The host cuts standard error at the same size, so when they do not all fit, what the
+/// script wrote gives way to the reason it failed.
+fn stderr_text(
+    script: capture::Captured,
+    message: &capture::Captured,
+    ending: &str,
+    failed: bool,
+) -> String {
+    const CUT: &str = "[stderr truncated]\n";
+    let finish_line = |text: &mut String| {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+    };
+    let shorten = |text: &mut String, room: usize| {
+        text.truncate(text.floor_char_boundary(room - CUT.len() - 1));
+        finish_line(text);
+        text.push_str(CUT);
+    };
+    let capture::Captured { mut text, cut } = script;
+    let room = STDERR_BYTES - ending.len();
+    // A longer message shares the room, but always has as much of it as an error line.
+    let script_room = room - message.text.len().min(DIAGNOSTIC_BYTES);
+    if cut || text.len() > script_room {
+        shorten(&mut text, script_room);
+    }
+    text.push_str(&message.text);
+    if failed || !ending.is_empty() {
+        finish_line(&mut text);
+    }
+    if message.cut || text.len() > room {
+        shorten(&mut text, room);
+    }
+    text.push_str(ending);
+    text
 }
 
 // Validation is deliberately independent of the storage handle: even an ungranted

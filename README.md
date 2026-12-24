@@ -216,8 +216,9 @@ is read during the authorized invocation. Unknown fields are rejected before con
 
 Both `python` and `python sql` execute the script in `Mode::Exec`. Use `print()` for output.
 Stdout contains exactly the printed text, including any line breaks. A script that prints
-nothing leaves stdout empty. To pipe structured data to another command, print it explicitly
-with `print(json.dumps(value))` after `import json`.
+nothing leaves stdout empty. What a script writes to `sys.stderr` goes to stderr. To pipe
+structured data to another command, print it explicitly with `print(json.dumps(value))` after
+`import json`.
 
 - Success exits 0. The name `result` is no longer predeclared or returned. A successful
   script that leaves a global `result` and prints nothing writes this warning to stderr.
@@ -226,13 +227,24 @@ with `print(json.dumps(value))` after `import json`.
   nothing was printed; result is no longer returned, so use print(result)
   ```
 
+- `sys.exit()`, `exit()` and `raise SystemExit` end the script with the status `python3` gives:
+  0 for no code or `None`, an integer cut to a byte, and 1 for anything else, which is written
+  to stderr. When the status is not 0, stderr always ends in a newline, so it holds a single
+  newline when the script wrote nothing there.
+
 - A syntax error or uncaught exception exits 1. Earlier stdout survives. Stderr gets one
   line, `TypeName: message`, limited to 2,048 UTF-8 bytes before the newline. For example,
   `print('x'); raise ValueError('bad')` prints `x` and reports `ValueError: bad` on stderr.
   There is no traceback. Scripts can catch a Python `MemoryError`. Fuel exhaustion,
   timeouts and memory failures the interpreter cannot anticipate remain host errors.
-- Printed text is capped at 65,536 UTF-8 bytes on a character boundary. If text was cut,
-  stdout ends with a separate line reading `[stdout truncated at 65536 bytes]`.
+- Printed text is kept up to 4 MiB (4,194,304 UTF-8 bytes), cut on a character boundary. When
+  there was more, the script still runs to its end, then exits 1 whatever status it asked for, and
+  stderr says `[stdout truncated at 4194304 bytes; print the rest from another python call]`.
+  In a pipe such as `python … | fs put FILE` the first 4 MiB are still saved, and the
+  pipe's status is the last command's unless the shell sets `pipefail`.
+- Stderr holds 65,536 UTF-8 bytes. If a script writes more, its text is cut and followed by
+  `[stderr truncated]`, then by the line that says why the script failed, or by the message it
+  gave `sys.exit`. When the two do not fit together, at least 2,048 bytes are for that message.
 
 ### Child scripts (`dekopon_subshell`)
 
@@ -250,7 +262,9 @@ implicitly available: the example requires existing `gh` read and ripgrep grants
 be run against production without those grants. `run` accepts a UTF-8 script of at most 65,536
 bytes, no `input=` bytes, and returns `CompletedRun(returncode, stdout, stderr, truncated)`.
 Child stdout is decoded with UTF-8 replacement and kept up to 4 MiB (4,194,304 bytes), cut at a
-character boundary; `truncated` reports that there was more. Child `stderr` keeps 65,536 bytes.
+character boundary; `truncated` reports that there was more. When bytes in the kept text were not
+UTF-8 and had to be replaced, `stderr` ends with `output was not UTF-8; some bytes were replaced`:
+saving that text back would damage the file. Child `stderr` keeps 65,536 bytes.
 A nonzero exit is returned, not raised; a child panic reports status 70. Non-empty child output
 ends with a newline. Child `stderr` is usually empty: a command's own error text arrives in
 `stdout`, and `stderr` says when the host dropped output past 8 MiB. `stdin=None` supplies no
@@ -264,12 +278,15 @@ There is no `open`. Read a saved workspace file through `run`, which needs the s
 `fs cat` in the shell:
 
 ```python
-import json, dekopon_subshell as s
-rows = json.loads(s.run("fs cat big.json").stdout)
+import json, sys, dekopon_subshell as s
+r = s.run("fs cat big.json")
+if r.returncode:
+    sys.exit(r.stdout)  # a failed command's message arrives in stdout
+rows = json.loads(r.stdout)
 print(len(rows))
 ```
 
-What the script prints still has the 65,536-byte limit above, so print only what you need.
+Print only what you need: what a script prints can reach the model.
 
 ### Supported modules
 
@@ -296,6 +313,8 @@ submodules such as `re._parser` and `json.decoder` are denied:
 - `statistics` — numeric statistics over the supported scalar types;
 - `math`, `collections`, `itertools`, `functools`, `decimal`, `fractions`, `csv`, `io`,
   `base64` — bounded stdlib computation; `io` offers in-memory streams only, not file-backed open;
+- `sys` — this provider's own small module with exactly `exit`, `stdout` and `stderr`. The
+  interpreter's `sys`, with `modules`, `path`, `argv`, `stdin` and the rest, is out of reach;
 - `dekopon_tables` (optional `tables` feature, default-off) — `query(sql, tables)` for one query-only SELECT over at most four supplied
   in-memory tables (256 input rows total, eight columns per table). At most 256 rows and 16 columns
   are projected; disk spill is disabled, the query pool is 8 MiB, and external sources, COPY,
@@ -340,8 +359,9 @@ separately granted `python.sqlite-eval` persists bounded SQL in broker-owned `ma
 
 The exact component contract allows only Dekopon stdio, HTTP 1.1, wall and monotonic clocks,
 OS entropy, spawn 0.1, and `dekopon:storage/durable-files@0.1.1` (only for `python.sqlite-eval`). There is no WASI, JS/browser, host environment, filesystem, raw
-socket, arbitrary filesystem storage, OS subprocess, dynamic loading, or generic provider dispatch. Entropy is a broker import; the clocks back `time` and UTC `datetime` only during invocation. Imports including `sys`, `os`, `hashlib`, `hmac`, `socket`,
+socket, arbitrary filesystem storage, OS subprocess, dynamic loading, or generic provider dispatch. Entropy is a broker import; the clocks back `time` and UTC `datetime` only during invocation. Imports including `os`, `hashlib`, `hmac`, `socket`,
 `ssl`, `subprocess`, `threading`, `ctypes`, `tkinter`, and `webbrowser` are denied.
+The interpreter's `sys` is denied too: `import sys` gives only `exit`, `stdout` and `stderr`.
 `open`, `input`, and `breakpoint` are absent; guest `compile`, `eval`, and `exec` are denied.
 
 `random` and `secrets` read broker OS entropy; the VM hash seed stays fixed.

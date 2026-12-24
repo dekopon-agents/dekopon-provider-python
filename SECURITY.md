@@ -51,7 +51,8 @@ Python import hook:
   entropy are available through broker handles; bounded invocation clock and broker entropy facades are Python-visible;
 - `allow_external_library` is false. `python.eval` exposes exactly `json`, `re`, `yaml`,
   `time`, `random`, `secrets`, UTC `datetime`, `statistics`, `math`, `collections`, `itertools`, `functools`, `decimal`, `fractions`, `csv`,
-  in-memory `io`, `base64`, and `dekopon_numeric`; `dekopon_requests` and
+  in-memory `io`, `base64`, `sys` (this provider's own module with `exit`, `stdout` and `stderr`
+  only), and `dekopon_numeric`; `dekopon_requests` and
   `dekopon_subshell` require the `http` build feature, while `dekopon_tables` requires
   the optional `tables` feature. Separately granted `python.sqlite-eval` adds `sqlite3`
   only in its own interpreter (and retains the same built imports); private dependency
@@ -60,7 +61,7 @@ Python import hook:
   modules are preloaded; no original privileged callable is retained on a Python-reachable object;
 - the Python-visible module registry is replaced with the built public modules, and denied
   transitive module references are removed from loaded module namespaces;
-- `sys`, `os`, `pathlib`, `hashlib`, `hmac`, `socket`, `ssl`, `subprocess` (`sqlite3` remains denied under `python.eval`),
+- the interpreter's own `sys` (with `modules`, `path`, `_getframe` and the rest), `os`, `pathlib`, `hashlib`, `hmac`, `socket`, `ssl`, `subprocess` (`sqlite3` remains denied under `python.eval`),
   `threading`, `ctypes`, `tkinter`, and `webbrowser` are denied;
 - the `python` command word's `run-command` export only parses argv. It renders help and usage
   errors, or returns a `python.eval` proposal (or `python.sqlite-eval` for `python sql`)
@@ -86,7 +87,8 @@ recursion to 200 and compiles the supplied source only as
 | Value | Enforced limit |
 |---|---:|
 | script | 65,536 UTF-8 bytes |
-| captured stdout | 65,536 UTF-8 bytes, boundary-safe truncation followed by a notice |
+| captured stdout | 4,194,304 UTF-8 bytes (4 MiB), boundary-safe truncation with a notice on stderr and exit 1 |
+| stderr, the script's and the provider's lines together | 65,536 UTF-8 bytes, the script's text cut first |
 | child script | 65,536 UTF-8 bytes |
 | child stdout | 4,194,304 UTF-8 bytes (4 MiB), boundary-safe truncation with a flag |
 | child stderr | 65,536 UTF-8 bytes, boundary-safe truncation |
@@ -167,15 +169,17 @@ measurements in `docs/deployment-profile.md`.
 
 Malformed capability input and unknown capabilities are stable SDK `ProviderError` failures.
 Syntax errors and uncaught Python exceptions, including YAML errors and catchable
-`MemoryError`, exit 1 after any captured stdout. Stderr gets one bounded line of the form
-`TypeName: message`. The provider omits tracebacks and locals. Host fuel, deadline and
+`MemoryError`, exit 1 after any captured stdout. After what the script wrote to `sys.stderr`,
+stderr gets one bounded line of the form `TypeName: message`. `SystemExit` sets the status as in
+CPython. The provider omits tracebacks and locals. Host fuel, deadline and
 output failures and unforeseen memory failures remain host errors.
 Failures can follow completed HTTP requests and do not imply rollback.
 Filesystem and generic provider calls remain unavailable. A child script may run through the
 scoped spawn handle only. `run(script, stdin=None|INHERIT)` accepts no `input=` bytes; inherit
 hands the child the rest of the parent's stdin, which the host may read ahead, so the parent
 must not read stdin afterwards. Child stdout is capped at 4 MiB with a truncation flag and
-child stderr at 65,536 bytes; non-empty child output ends in a newline. Child stderr is usually
+child stderr at 65,536 bytes, which also says when child stdout was not UTF-8 and bytes were
+replaced; non-empty child output ends in a newline. Child stderr is usually
 empty: a command's own error text arrives in stdout, and stderr says when the host dropped output
 past 8 MiB. A child panic is returned as status 70. Nonzero status is data, not a Python
 exception. Invalid stdin raises `TypeError`; absent/refused spawn or read failure raises `SubshellError`.
