@@ -1,7 +1,10 @@
 //! What a script writes to its standard streams, and the small `sys` it writes and exits through.
 use std::{cell::RefCell, collections::TryReserveError};
 
-use rustpython_vm::VirtualMachine;
+use rustpython_vm::{
+    PyResult, VirtualMachine,
+    builtins::{PyBaseExceptionRef, PyStr},
+};
 
 use crate::limits::{STDERR_BYTES, STDOUT_BYTES};
 
@@ -12,7 +15,7 @@ pub(crate) enum Stream {
 }
 
 /// One stream's text up to its limit, and whether there was more.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Captured {
     pub(crate) text: String,
     pub(crate) cut: bool,
@@ -65,12 +68,28 @@ fn append(stream: Stream, value: &str) -> Result<(), TryReserveError> {
     })
 }
 
+fn out_of_memory(vm: &VirtualMachine) -> PyBaseExceptionRef {
+    vm.new_memory_error("the script ran out of memory")
+}
+
+/// The line `sys.exit(text)` leaves. It is kept apart from what the script wrote to standard
+/// error, so that text cannot push it out.
+pub(crate) fn exit_message(text: &PyStr, vm: &VirtualMachine) -> PyResult<Captured> {
+    let mut message = Captured::default();
+    for part in [text.to_string_lossy().as_ref(), "\n"] {
+        message
+            .append(part, STDERR_BYTES)
+            .map_err(|_| out_of_memory(vm))?;
+    }
+    Ok(message)
+}
+
 /// What a script gets from `import sys`. `policy::install` puts it under that name.
 #[rustpython_vm::pymodule(name = "_dekopon_sys")]
 pub(crate) mod sys_module {
     use super::*;
     use rustpython_vm::{
-        PyPayload, PyRef, PyResult,
+        PyPayload, PyRef,
         builtins::PyStrRef,
         class::PyClassImpl,
         function::{ArgIterable, FuncArgs},
@@ -112,8 +131,7 @@ pub(crate) mod sys_module {
         #[pymethod]
         fn write(&self, value: PyStrRef, vm: &VirtualMachine) -> PyResult<usize> {
             let text = value.to_string_lossy();
-            append(self.0, &text)
-                .map_err(|_| vm.new_memory_error("the script ran out of memory"))?;
+            append(self.0, &text).map_err(|_| out_of_memory(vm))?;
             Ok(text.chars().count())
         }
 
@@ -140,7 +158,7 @@ pub(crate) mod sys_module {
     }
 }
 
-pub(crate) fn install(vm: &VirtualMachine) -> rustpython_vm::PyResult<()> {
+pub(crate) fn install(vm: &VirtualMachine) -> PyResult<()> {
     let module = vm.import("_dekopon_sys", 0)?;
     module.set_attr("__name__", vm.ctx.new_str("sys"), vm)?;
     for (stream, original) in [("stdout", "__stdout__"), ("stderr", "__stderr__")] {

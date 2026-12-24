@@ -241,7 +241,8 @@ structured data to another command, print it explicitly with `print(json.dumps(v
   In a pipe such as `python … | fs put FILE` the first 4 MiB are still saved, and the
   pipe's status is the last command's unless the shell sets `pipefail`.
 - Stderr holds 65,536 UTF-8 bytes. If a script writes more, its text is cut and followed by
-  `[stderr truncated]`, then by the line that says why the script failed.
+  `[stderr truncated]`, then by the line that says why the script failed, or by the message it
+  gave `sys.exit`. When the two do not fit together, at least 2,048 bytes are for that message.
 
 ### Child scripts (`dekopon_subshell`)
 

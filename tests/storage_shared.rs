@@ -571,6 +571,14 @@ async fn built_python_and_turso_cross_read_persisted_rows_both_directions() {
         assert_eq!(output.stdout, b"1\n");
         assert_eq!(output.stderr, stderr);
     }
+    let output = python_run(
+        "python.sqlite-eval",
+        python("import sqlite3, sys\nsys.stderr.write('x' * 65536)\nsys.exit('no rows')"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(output.status, 1);
+    assert!(output.stderr.ends_with("x\n[stderr truncated]\nno rows\n"));
     let turso = |statements: &[&str]| json!({"statements":statements});
     let run = |provider, capability, input| call(&registry, &host, provider, capability, input);
     let p = run("python", "python.sqlite-eval", python("import sqlite3\nc=sqlite3.connect()\nc.execute('CREATE TABLE note (id INTEGER PRIMARY KEY, body TEXT)')\nc.execute('INSERT INTO note (body) VALUES (?)', ('from python',))\nc.commit()\nc.close()"))

@@ -3,7 +3,7 @@ use std::num::NonZeroU8;
 use dekopon_provider_sdk::provider::Code;
 use num_traits::ToPrimitive;
 use rustpython_vm::{
-    AsObject, Interpreter, Settings, VirtualMachine,
+    AsObject, Interpreter, PyResult, Settings, VirtualMachine,
     builtins::{PyBaseExceptionRef, PyInt},
     compiler::Mode,
 };
@@ -20,6 +20,8 @@ pub(crate) enum Completion {
     SilentResult,
     /// The script ended itself with this status.
     Exited(NonZeroU8),
+    /// The script ended itself with this text for standard error, which is status 1.
+    ExitedSaying(capture::Captured),
 }
 
 pub(crate) struct Evaluation {
@@ -114,8 +116,8 @@ fn execute(script: &str, vm: &VirtualMachine, sql: bool) -> Result<Completion, P
         if !exception.fast_isinstance(vm.ctx.exceptions.system_exit) {
             return Err(error(exception));
         }
-        if let Some(status) = NonZeroU8::new(exit_status(exception, vm)) {
-            return Ok(Completion::Exited(status));
+        if let Some(completion) = exit(&exception, vm).map_err(error)? {
+            return Ok(completion);
         }
     }
 
@@ -132,17 +134,27 @@ fn execute(script: &str, vm: &VirtualMachine, sql: bool) -> Result<Completion, P
     }
 }
 
-/// The status CPython gives a `SystemExit`: an integer cut to a byte, 0 for no code or `None`, and 1
-/// for anything else, which is written to standard error.
-fn exit_status(exit: PyBaseExceptionRef, vm: &VirtualMachine) -> u8 {
-    // `handle_exit_exception` reads an integer that needs more than 32 bits as -1, CPython one that
-    // needs more than 64.
-    if let [code] = exit.args().as_slice()
-        && let Some(code) = code.downcast_ref::<PyInt>()
-    {
-        return code.as_bigint().to_i64().unwrap_or(-1) as u8;
-    }
-    vm.handle_exit_exception(exit) as u8
+/// How CPython ends on a `SystemExit`: an integer cut to a byte is the status, no code or `None` is
+/// success (`None` here), and anything else is written to standard error with status 1.
+fn exit(exit: &PyBaseExceptionRef, vm: &VirtualMachine) -> PyResult<Option<Completion>> {
+    let args = exit.args();
+    let text = match args.as_slice() {
+        [] => return Ok(None),
+        [code] if vm.is_none(code) => return Ok(None),
+        [code] => {
+            if let Some(code) = code.downcast_ref::<PyInt>() {
+                let status = code.as_bigint().to_i64().unwrap_or(-1) as u8;
+                return Ok(NonZeroU8::new(status).map(Completion::Exited));
+            }
+            code.str(vm)
+        }
+        _ => args.as_object().repr(vm),
+    };
+    // As CPython does, a value that cannot be shown still exits 1, and says nothing.
+    let Ok(text) = text else {
+        return Ok(Some(Completion::Exited(NonZeroU8::MIN)));
+    };
+    capture::exit_message(&text, vm).map(|message| Some(Completion::ExitedSaying(message)))
 }
 
 fn python_error(exception: PyBaseExceptionRef, vm: &VirtualMachine) -> PythonError {

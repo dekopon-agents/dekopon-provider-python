@@ -32,7 +32,7 @@ use std::{
     io::{Read, Write},
 };
 
-use crate::limits::{SCRIPT_BYTES, STDERR_BYTES, STDOUT_BYTES};
+use crate::limits::{DIAGNOSTIC_BYTES, SCRIPT_BYTES, STDERR_BYTES, STDOUT_BYTES};
 
 pub(crate) const COMMAND_WORD: &str = "python";
 
@@ -182,6 +182,7 @@ fn write_evaluation(evaluation: eval::Evaluation, out: &mut Stdout) -> Result<()
         )
     };
     let capture::Streams { stdout, stderr } = evaluation.streams;
+    let mut message = capture::Captured::default();
     let (mut failure, mut ending) = match evaluation.completion {
         Ok(eval::Completion::Done) => (None, String::new()),
         Ok(eval::Completion::SilentResult) => (
@@ -192,6 +193,10 @@ fn write_evaluation(evaluation: eval::Evaluation, out: &mut Stdout) -> Result<()
             Some(Code::new("script-exit").exiting(status.get())),
             String::new(),
         ),
+        Ok(eval::Completion::ExitedSaying(text)) => {
+            message = text;
+            (Some(Code::new("script-exit")), String::new())
+        }
         Err(error) => (Some(error.code), format!("{error}\n")),
     };
     if stdout.cut {
@@ -203,7 +208,7 @@ fn write_evaluation(evaluation: eval::Evaluation, out: &mut Stdout) -> Result<()
             ),
         );
     }
-    let mut stderr = stderr_text(stderr, &ending, failure.is_some());
+    let mut stderr = stderr_text(stderr, &message, &ending, failure.is_some());
 
     let written = out.write_all(stdout.text.as_bytes());
     if let (Some(code), Ok(())) = (failure, &written) {
@@ -223,24 +228,39 @@ fn write_evaluation(evaluation: eval::Evaluation, out: &mut Stdout) -> Result<()
     written.map_err(write_error)
 }
 
-/// What the script wrote to standard error, then `ending` on lines of its own. The host cuts
-/// standard error at the same size, so the script's text gives way to the reason it failed.
-fn stderr_text(script: capture::Captured, ending: &str, failed: bool) -> String {
+/// What the script wrote to standard error, then the message it exited with, then `ending` on lines
+/// of its own. The host cuts standard error at the same size, so when they do not all fit, what the
+/// script wrote gives way to the reason it failed.
+fn stderr_text(
+    script: capture::Captured,
+    message: &capture::Captured,
+    ending: &str,
+    failed: bool,
+) -> String {
     const CUT: &str = "[stderr truncated]\n";
-    let capture::Captured { mut text, cut } = script;
     let finish_line = |text: &mut String| {
         if !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
         }
     };
+    let shorten = |text: &mut String, room: usize| {
+        text.truncate(text.floor_char_boundary(room - CUT.len() - 1));
+        finish_line(text);
+        text.push_str(CUT);
+    };
+    let capture::Captured { mut text, cut } = script;
+    let room = STDERR_BYTES - ending.len();
+    // A longer message shares the room, but always has as much of it as an error line.
+    let script_room = room - message.text.len().min(DIAGNOSTIC_BYTES);
+    if cut || text.len() > script_room {
+        shorten(&mut text, script_room);
+    }
+    text.push_str(&message.text);
     if failed || !ending.is_empty() {
         finish_line(&mut text);
     }
-    if cut || text.len() + ending.len() > STDERR_BYTES {
-        let room = STDERR_BYTES - ending.len() - CUT.len() - 1;
-        text.truncate(text.floor_char_boundary(room));
-        finish_line(&mut text);
-        text.push_str(CUT);
+    if message.cut || text.len() > room {
+        shorten(&mut text, room);
     }
     text.push_str(ending);
     text

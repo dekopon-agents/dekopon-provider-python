@@ -112,6 +112,12 @@ fn a_script_ends_with_the_status_and_streams_cpython_gives() {
             "mine\n",
         ),
         (
+            "class Why:\n    def __str__(self): raise ValueError('bad')\nraise SystemExit(Why())",
+            1,
+            "",
+            "\n",
+        ),
+        (
             "import sys\ntry:\n    sys.exit(3)\nfinally:\n    print('last')",
             3,
             "last\n",
@@ -252,6 +258,25 @@ fn a_full_stderr_still_says_why_the_script_failed() {
     for (script, status, ending) in [
         (fill.to_owned(), 0, ""),
         (format!("{fill}; sys.exit(3)"), 3, ""),
+        (format!("{fill}; sys.exit('no rows')"), 1, "no rows\n"),
+        (format!("{fill}; exit('no rows')"), 1, "no rows\n"),
+        (
+            format!("{fill}; raise SystemExit('no rows')"),
+            1,
+            "no rows\n",
+        ),
+        (
+            format!("{fill}; print('x' * 4194305); sys.exit('no rows')"),
+            1,
+            "no rows\n[stdout truncated at 4194304 bytes; print the rest from another python call]\n",
+        ),
+        // The message fills what the host keeps, or is one byte too long for it.
+        (
+            "import sys; sys.stderr.write('x' * 65529); sys.exit('no rows')".to_owned(),
+            1,
+            "no rows\n",
+        ),
+        ("import sys; sys.exit('x' * 65536)".to_owned(), 1, ""),
         (format!("{fill}; result = 1"), 0, hint),
         (
             format!("{fill}; raise ValueError('bad')"),
@@ -283,6 +308,38 @@ fn a_full_stderr_still_says_why_the_script_failed() {
             "{script}"
         );
     }
+}
+
+#[test]
+fn an_exit_message_shares_stderr_with_what_the_script_wrote() {
+    const LIMIT: usize = 65_536;
+    const CUT: &str = "[stderr truncated]\n";
+    let run = |written: usize, message: usize| {
+        let output = eval(&format!(
+            "import sys; sys.stderr.write('x' * {written}); sys.exit('y' * {message})"
+        ));
+        assert_eq!(output.status, 1);
+        output.stderr
+    };
+    // Everything fits, to the last byte.
+    for (written, message) in [(65_528, 7), (3, 65_532), (0, 65_535)] {
+        assert_eq!(
+            run(written, message),
+            format!("{}{}\n", "x".repeat(written), "y".repeat(message))
+        );
+    }
+    // A long message is cut, and what came before it stays.
+    let kept = LIMIT - 3 - CUT.len() - 1;
+    assert_eq!(run(3, 70_000), format!("xxx{}\n{CUT}", "y".repeat(kept)));
+    // Both are too long: the message still has the room of an error line.
+    let both = run(70_000, 70_000);
+    assert_eq!(both.len(), LIMIT);
+    let (written, message) = both.split_once(CUT).unwrap();
+    assert!(written.trim_end().bytes().all(|byte| byte == b'x'));
+    assert_eq!(
+        message,
+        format!("{}\n{CUT}", "y".repeat(2_048 - CUT.len() - 1))
+    );
 }
 
 #[test]
