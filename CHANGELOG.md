@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `json.loads` raises `JSONDecodeError` on a broken number, such as `[1-2]`, `1e` or a bare date, instead of ending in a host trap that lost the script's output. It also refuses `1.` and `01`, which it used to read as numbers.
+- `json.dumps` writes U+000B and U+001B as `\u000b` and `\u001b`. Each was missing its last digit, so no JSON reader took the text.
+
 ## [0.12.0] - 2026-12-23
 
 ### Changed
