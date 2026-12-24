@@ -88,6 +88,7 @@ datafusion-pruning = { git = "https://github.com/dekopon-agents/datafusion.git",
 datafusion-session = { git = "https://github.com/dekopon-agents/datafusion.git", rev = "a07792dfe6246662d8371fd72e513c0aa159f0e2" }
 datafusion-sql = { git = "https://github.com/dekopon-agents/datafusion.git", rev = "a07792dfe6246662d8371fd72e513c0aa159f0e2" }
 rustpython-derive-impl = { path = "patches/rustpython-derive-impl" }
+rustpython-stdlib = { path = "patches/rustpython-stdlib" }
 rustpython-vm = { path = "patches/rustpython-vm" }
 
 [lints.rust]

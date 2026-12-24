@@ -121,7 +121,9 @@ and deadlines, rather than hash randomization, bound adversarial algorithms.
 The vendored `rustpython-vm 0.5.0` build-script patch writes an empty `_sysconfigdata` table
 instead of freezing the build environment, and uses constant git stamps. Ordinary Cargo builds
 therefore no longer embed ambient build variables. A source regression checks that patch.
-The `rustpython-derive-impl 0.5.0` patch orders frozen module and macro traversal. The shared
+The `rustpython-derive-impl 0.5.0` patch orders frozen module and macro traversal. The
+`rustpython-stdlib 0.5.0` patch makes `json` raise an error on a malformed number, which used to
+abort the component, and write valid escapes for U+000B and U+001B. The shared
 `provider-workflows/build.sh` uses the checked-in wasm `rustflags` and reproducible compiler
 settings; CI and release rebuild independently and compare bytes.
 
