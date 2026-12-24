@@ -154,6 +154,34 @@ fn holding_too_many_4_mib_child_answers_is_a_memory_error() {
 }
 
 #[test]
+fn printing_4_mib_beside_a_scripts_data_fits_or_is_a_memory_error() {
+    const LIMIT: usize = 4 * 1024 * 1024;
+    // One piece, and many small ones that make the captured text grow.
+    for print in [
+        "print(line * 65536, end='')",
+        "for _ in range(65536): print(line, end='')",
+    ] {
+        let body = eval_with(
+            &format!("held = 'x' * 24000000\nline = 'y' * 64\n{print}"),
+            [],
+        );
+        assert_eq!(body.status, 0, "{print}: {}", body.stderr);
+        assert!(body.stdout == vec![b'y'; LIMIT], "{print}");
+    }
+    // Every script here has filled the memory before it prints, by a different amount.
+    for left in [0, 1, 2, 4, 6, 8] {
+        let body = failure(&format!(
+            "print('before')\nline = 'y' * 1000000\nheld = []\ntry:\n    while True: held.append(bytearray(100000))\nexcept MemoryError:\n    pass\ndel held[:{left} * 10]\nwhile True:\n    print(line)\n    held.append(bytearray(100000))"
+        ));
+        assert!(body.stdout.starts_with(b"before\n"), "{left}");
+        assert_eq!(
+            body.stderr, "MemoryError: the script ran out of memory\n",
+            "{left}"
+        );
+    }
+}
+
+#[test]
 fn running_out_of_memory_is_a_readable_python_error() {
     for script in [
         // One request larger than the memory.

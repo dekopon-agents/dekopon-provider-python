@@ -73,7 +73,8 @@ configuration or cut the toolkit. Host fuel, epoch deadline and memory traps rem
 
 `tests/memory_limits.rs` reads large child answers at the default 64 MiB per memory. Five 4 MiB
 reads in a row pass. A script can hold eight such answers at once, and a ninth raises
-`MemoryError`.
+`MemoryError`. Printed text is also kept up to 4 MiB in that memory: it fits beside 24 MB of a
+script's own data, and a script that prints into a full memory gets a `MemoryError`.
 
 The legacy v0.6.3 suites still cover small scripts, HTTP grants, sandbox
 restrictions, fuel and deadline refusal under their own test settings.

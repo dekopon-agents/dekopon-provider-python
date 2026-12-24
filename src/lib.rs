@@ -32,7 +32,7 @@ use std::{
     io::{Read, Write},
 };
 
-use crate::limits::SCRIPT_BYTES;
+use crate::limits::{SCRIPT_BYTES, STDERR_BYTES, STDOUT_BYTES};
 
 pub(crate) const COMMAND_WORD: &str = "python";
 
@@ -181,20 +181,69 @@ fn write_evaluation(evaluation: eval::Evaluation, out: &mut Stdout) -> Result<()
             format!("python output could not be written: {error}"),
         )
     };
-    out.write_all(evaluation.stdout.as_bytes())
-        .map_err(write_error)?;
-    if let eval::Completion::SilentResult = evaluation.completion? {
-        const HINT: &str =
-            "nothing was printed; result is no longer returned, so use print(result)\n";
-        // The SDK's Failure path writes stderr only for nonzero exits.
-        #[cfg(target_arch = "wasm32")]
-        dekopon_provider_sdk::export_bindings::dekopon::stdio::streams::write_stderr(HINT);
-        #[cfg(not(target_arch = "wasm32"))]
-        std::io::stderr()
-            .write_all(HINT.as_bytes())
-            .map_err(write_error)?;
+    let capture::Streams { stdout, stderr } = evaluation.streams;
+    let (mut failure, mut ending) = match evaluation.completion {
+        Ok(eval::Completion::Done) => (None, String::new()),
+        Ok(eval::Completion::SilentResult) => (
+            None,
+            "nothing was printed; result is no longer returned, so use print(result)\n".to_owned(),
+        ),
+        Ok(eval::Completion::Exited(status)) => (
+            Some(Code::new("script-exit").exiting(status.get())),
+            String::new(),
+        ),
+        Err(error) => (Some(error.code), format!("{error}\n")),
+    };
+    if stdout.cut {
+        failure = Some(Code::new("output-truncated"));
+        ending.insert_str(
+            0,
+            &format!(
+                "[stdout truncated at {STDOUT_BYTES} bytes; print the rest from another python call]\n"
+            ),
+        );
     }
-    Ok(())
+    let mut stderr = stderr_text(stderr, &ending, failure.is_some());
+
+    let written = out.write_all(stdout.text.as_bytes());
+    if let (Some(code), Ok(())) = (failure, &written) {
+        // The SDK writes a failure's message and a newline.
+        if stderr.ends_with('\n') {
+            stderr.pop();
+        }
+        return Err(PythonError::new(code, stderr));
+    }
+    // Nor does it write one for a success, or once the reader of stdout has gone.
+    #[cfg(target_arch = "wasm32")]
+    dekopon_provider_sdk::export_bindings::dekopon::stdio::streams::write_stderr(&stderr);
+    #[cfg(not(target_arch = "wasm32"))]
+    std::io::stderr()
+        .write_all(stderr.as_bytes())
+        .map_err(write_error)?;
+    written.map_err(write_error)
+}
+
+/// What the script wrote to standard error, then `ending` on lines of its own. The host cuts
+/// standard error at the same size, so the script's text gives way to the reason it failed.
+fn stderr_text(script: capture::Captured, ending: &str, failed: bool) -> String {
+    const CUT: &str = "[stderr truncated]\n";
+    let capture::Captured { mut text, cut } = script;
+    let finish_line = |text: &mut String| {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+    };
+    if failed || !ending.is_empty() {
+        finish_line(&mut text);
+    }
+    if cut || text.len() + ending.len() > STDERR_BYTES {
+        let room = STDERR_BYTES - ending.len() - CUT.len() - 1;
+        text.truncate(text.floor_char_boundary(room));
+        finish_line(&mut text);
+        text.push_str(CUT);
+    }
+    text.push_str(ending);
+    text
 }
 
 // Validation is deliberately independent of the storage handle: even an ungranted

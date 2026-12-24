@@ -78,35 +78,225 @@ fn exceptions_preserve_stdout_and_exit_one() {
 }
 
 #[test]
-fn stdout_cap_marks_only_cut_output_on_its_own_line() {
-    let exact = eval("print('x' * 65536, end='')");
-    assert_eq!(exact.status, 0);
-    assert_eq!(exact.stdout, vec![b'x'; 65536]);
-    let marker = "[stdout truncated at 65536 bytes]\n";
-    for (script, expected, status, stderr) in [
+fn a_script_ends_with_the_status_and_streams_cpython_gives() {
+    // Each row is what `python3 -c` does, except that the SDK ends standard error with a newline
+    // whenever the status is not 0.
+    for (script, status, stdout, stderr) in [
+        ("import sys; print(1); sys.exit()", 0, "1\n", ""),
+        ("import sys; sys.exit(0)", 0, "", ""),
+        ("import sys; sys.exit(None)", 0, "", ""),
+        ("import sys; sys.exit(False)", 0, "", ""),
+        ("import sys; print(1); sys.exit(3)", 3, "1\n", "\n"),
+        ("import sys; sys.exit(True)", 1, "", "\n"),
+        ("import sys; sys.exit(256)", 0, "", ""),
+        ("import sys; sys.exit(257)", 1, "", "\n"),
+        ("import sys; sys.exit(-1)", 255, "", "\n"),
+        ("import sys; sys.exit(2 ** 40 + 5)", 5, "", "\n"),
+        ("import sys; sys.exit(2 ** 64)", 255, "", "\n"),
+        ("import sys; sys.exit('no rows')", 1, "", "no rows\n"),
+        ("import sys; sys.exit('a\\nb\\n')", 1, "", "a\nb\n\n"),
+        ("import sys; sys.exit('')", 1, "", "\n"),
+        ("import sys; sys.exit(2.5)", 1, "", "2.5\n"),
+        ("import sys; sys.exit((1, 2))", 1, "", "(1, 2)\n"),
+        ("exit()", 0, "", ""),
+        ("exit(4)", 4, "", "\n"),
+        ("print(1); raise SystemExit(0)", 0, "1\n", ""),
+        ("raise SystemExit", 0, "", ""),
+        ("raise SystemExit(3)", 3, "", "\n"),
+        ("raise SystemExit('no rows')", 1, "", "no rows\n"),
+        ("raise SystemExit(1, 2)", 1, "", "(1, 2)\n"),
         (
-            "print('x' * 70000)",
-            format!("{}\n{marker}", "x".repeat(65536)),
-            0,
-            "",
-        ),
-        (
-            "print('a' * 65535 + 'é'); print('z')",
-            format!("{}\n{marker}", "a".repeat(65535)),
-            0,
-            "",
-        ),
-        (
-            "print('x' * 65535); print('y'); raise ValueError('bad')",
-            format!("{}\n{marker}", "x".repeat(65535)),
+            "class Why:\n    def __str__(self): return 'mine'\nraise SystemExit(Why())",
             1,
-            "ValueError: bad\n",
+            "",
+            "mine\n",
+        ),
+        (
+            "import sys\ntry:\n    sys.exit(3)\nfinally:\n    print('last')",
+            3,
+            "last\n",
+            "\n",
+        ),
+        (
+            "import sys\ntry:\n    sys.exit(3)\nexcept Exception:\n    print('caught')",
+            3,
+            "",
+            "\n",
+        ),
+        (
+            "try:\n    raise SystemExit(3)\nexcept SystemExit as e:\n    print(e.code)",
+            0,
+            "3\n",
+            "",
+        ),
+        (
+            "from sys import exit, stderr, stdout\nprint('why', file=stderr)\nstdout.write('x')\nexit(1)",
+            1,
+            "x",
+            "why\n",
+        ),
+        (
+            "import sys; print('why', file=sys.stderr); sys.exit(1)",
+            1,
+            "",
+            "why\n",
+        ),
+        (
+            "import sys; sys.stderr.write('a: '); sys.exit('no rows')",
+            1,
+            "",
+            "a: no rows\n",
+        ),
+        (
+            "import sys; print('why', file=sys.stderr); print('x')",
+            0,
+            "x\n",
+            "why\n",
+        ),
+        (
+            "import sys; sys.stderr.write('why'); sys.stdout.writelines(['a', 'b'])",
+            0,
+            "ab",
+            "why",
         ),
     ] {
         let output = eval(script);
+        assert_eq!(output.status, status, "{script}: {}", output.stderr);
+        assert_eq!(output.stdout, stdout.as_bytes(), "{script}");
+        assert_eq!(output.stderr, stderr, "{script}");
+    }
+}
+
+#[test]
+fn sys_is_a_small_module_and_the_interpreters_own_stays_out_of_reach() {
+    let output = eval(
+        "import sys\nprint([name for name in dir(sys) if name[0] != '_'], sys.__name__)\nprint(sys.stdout.isatty(), sys.stderr.encoding, sys.stdout.flush())",
+    );
+    assert_eq!(output.status, 0, "{}", output.stderr);
+    assert_eq!(
+        std::str::from_utf8(&output.stdout).unwrap(),
+        "['exit', 'stderr', 'stdout'] sys\nFalse utf-8 None\n"
+    );
+    for name in ["modules", "_getframe", "path", "argv", "stdin"] {
+        assert_eq!(
+            eval(&format!("import sys; sys.{name}")).stderr,
+            format!(
+                "AttributeError: module 'sys' has no attribute '{name}' here, only exit, stdout and stderr\n"
+            )
+        );
+    }
+    for script in ["import os", "from sys import modules", "from sys import *"] {
+        let denied = eval(script);
+        assert_eq!(denied.status, 1);
+        assert!(
+            denied.stderr.starts_with("ImportError: "),
+            "{}",
+            denied.stderr
+        );
+    }
+}
+
+#[test]
+fn printed_text_is_whole_up_to_4_mib_and_a_cut_is_an_error_on_stderr() {
+    const LIMIT: usize = 4 * 1024 * 1024;
+    let notice =
+        "[stdout truncated at 4194304 bytes; print the rest from another python call]\n".to_owned();
+    for (script, kept, last, status, stderr) in [
+        (
+            "print('x' * 1048576)",
+            1024 * 1024 + 1,
+            "x\n",
+            0,
+            String::new(),
+        ),
+        ("print('x' * 4194303)", LIMIT, "x\n", 0, String::new()),
+        (
+            "print('x' * 5242880); print('z')",
+            LIMIT,
+            "xx",
+            1,
+            notice.clone(),
+        ),
+        // The limit falls inside a character.
+        ("print('é€' * 1048576)", LIMIT - 2, "€é", 1, notice.clone()),
+        (
+            "import sys; print('x' * 4194304); print('why', file=sys.stderr); sys.exit(3)",
+            LIMIT,
+            "xx",
+            1,
+            format!("why\n{notice}"),
+        ),
+        (
+            "print('x' * 4194304); raise ValueError('bad')",
+            LIMIT,
+            "xx",
+            1,
+            format!("{notice}ValueError: bad\n"),
+        ),
+    ] {
+        let output = eval(script);
+        assert_eq!(output.status, status, "{script}: {}", output.stderr);
+        assert_eq!(output.stdout.len(), kept, "{script}");
+        assert!(output.stdout.ends_with(last.as_bytes()), "{script}");
+        assert_eq!(output.stderr, stderr, "{script}");
+    }
+}
+
+#[test]
+fn a_full_stderr_still_says_why_the_script_failed() {
+    const LIMIT: usize = 65_536;
+    let hint = "nothing was printed; result is no longer returned, so use print(result)\n";
+    let fill = "import sys; sys.stderr.write('é' * 40000)";
+    let whole = eval("import sys; sys.stderr.write('x' * 65536)");
+    assert_eq!((whole.status, whole.stderr), (0, "x".repeat(LIMIT)));
+    for (script, status, ending) in [
+        (fill.to_owned(), 0, ""),
+        (format!("{fill}; sys.exit(3)"), 3, ""),
+        (format!("{fill}; result = 1"), 0, hint),
+        (
+            format!("{fill}; raise ValueError('bad')"),
+            1,
+            "ValueError: bad\n",
+        ),
+        (
+            "import sys; sys.stderr.write('x' * 65536); raise ValueError('bad')".to_owned(),
+            1,
+            "ValueError: bad\n",
+        ),
+        // One byte more than the host keeps, once the SDK has ended the line.
+        (
+            "import sys; sys.stderr.write('x' * 65536); sys.exit(1)".to_owned(),
+            1,
+            "",
+        ),
+    ] {
+        let output = eval(&script);
+        assert_eq!(output.status, status, "{script}");
+        assert!(
+            output
+                .stderr
+                .ends_with(&format!("\n[stderr truncated]\n{ending}")),
+            "{script}"
+        );
+        assert!(
+            (LIMIT - 1..=LIMIT).contains(&output.stderr.len()),
+            "{script}"
+        );
+    }
+}
+
+#[test]
+fn stderr_arrives_when_the_reader_of_stdout_has_gone() {
+    for (ending, status) in [("", 141), ("; sys.exit(3)", 141)] {
+        let output = Harness::<PythonProvider>::get(component())
+            .close_stdout_after(2)
+            .call(
+                "python.eval",
+                json!({"script": format!("import sys; print('x' * 4000000); print('why', file=sys.stderr){ending}")}),
+            )
+            .expect("component invocation");
         assert_eq!(output.status, status, "{}", output.stderr);
-        assert_eq!(output.stdout, expected.as_bytes());
-        assert_eq!(output.stderr, stderr);
+        assert_eq!(output.stderr, "why\n");
     }
 }
 

@@ -7,7 +7,7 @@ use dekopon_provider_sdk::provider::{Proposal, Usage};
 const AFTER_HELP: &str = "Proposes python.eval; python sql proposes python.sqlite-eval with sqlite3.connect() (pathless). Pure scripts need no HTTP grant.
 Imports random, secrets, datetime (UTC; no strptime), statistics, json, re, yaml, time (wall/monotonic; UTC gmtime/localtime/strftime/struct_time),
 math, collections, itertools, functools, decimal, fractions, csv, io (memory only), base64,
-dekopon_numeric,
+sys (exit, stdout, stderr only), dekopon_numeric,
 dekopon_requests (GET/HEAD only), and dekopon_subshell.
 Every HTTP call is constrained by the host invocation grant; no credentials,
 redirects, retries, sockets, filesystem, or input().
@@ -15,19 +15,22 @@ dekopon_subshell.run(script, stdin=None|INHERIT) runs a child Dekopon shell
 script under this invocation's grants and returns CompletedRun(returncode,
 stdout, stderr, truncated). stdout is capped at 4 MiB (4,194,304 bytes) and
 truncated says when there was more; stderr is capped at 65,536 bytes.
-There is no open(): read a saved file with run(\"fs cat PATH\").stdout, for example
-  import json, dekopon_subshell
-  rows = json.loads(dekopon_subshell.run(\"fs cat big.json\").stdout)
+There is no open(): read a saved file with run(\"fs cat PATH\"), for example
+  import json, sys, dekopon_subshell
+  r = dekopon_subshell.run(\"fs cat big.json\")
+  if r.returncode: sys.exit(r.stdout)
+  rows = json.loads(r.stdout)
+Check returncode first: a failed command's message arrives in stdout.
 It needs the same fs grant as fs cat in the shell. Print only what you need from it.
 INHERIT hands the child the rest of this invocation's stdin; do not read parent
 stdin afterwards. Non-empty child stdout ends in a newline. Child stderr is usually
-empty: a command's own error text arrives in stdout, and stderr says when the host
-dropped output past 8 MiB. A child panic returns status 70, and nonzero status is
-returned, not raised.
+empty. It says when the host dropped output past 8 MiB, and when output was not
+UTF-8 and some bytes were replaced: do not save that text back. A child panic
+returns status 70, and nonzero status is returned, not raised.
 No input= bytes or OS subprocess is available.
 `random` and `secrets` draw from the broker's OS entropy. No hashlib, hmac or ssl: do cryptography with credentials in a provider, not a script. Anything a script prints reaches the model and the trace.";
 #[cfg(not(feature = "http"))]
-const AFTER_HELP: &str = "Proposes python.eval; python sql proposes python.sqlite-eval with sqlite3.connect() (pathless). Imports random, secrets, datetime (UTC; no strptime), statistics, json, re, yaml, time (wall/monotonic; UTC gmtime/localtime/strftime/struct_time), math, collections, itertools, functools, decimal, fractions, csv, io (memory only), base64, and dekopon_numeric; no filesystem or network authority.
+const AFTER_HELP: &str = "Proposes python.eval; python sql proposes python.sqlite-eval with sqlite3.connect() (pathless). Imports random, secrets, datetime (UTC; no strptime), statistics, json, re, yaml, time (wall/monotonic; UTC gmtime/localtime/strftime/struct_time), math, collections, itertools, functools, decimal, fractions, csv, io (memory only), base64, sys (exit, stdout, stderr only), and dekopon_numeric; no filesystem or network authority.
 `random` and `secrets` draw from the broker's OS entropy. No hashlib, hmac or ssl: do cryptography with credentials in a provider, not a script. Anything a script prints reaches the model and the trace.";
 
 #[cfg(feature = "tables")]
@@ -39,7 +42,7 @@ macro_rules! describe {
     ($modules:literal) => {
         concat!(
             $modules,
-            ". Use print() for plain stdout (65,536 bytes, then a truncation notice). ",
+            ". Use print() for plain stdout (4 MiB, then a truncation notice on stderr and exit 1). ",
             "Uncaught errors keep earlier output, write TypeName: message to stderr and exit 1."
         )
     };
@@ -49,9 +52,10 @@ pub(crate) const SQL_DESCRIPTION: &str =
     describe!("Separately authorized Python SQL over broker-owned durable files");
 
 const OUTPUT_HELP: &str =
-    "Use print() for plain stdout. Scripts and printed text each allow 65,536 UTF-8 bytes.
-Long output ends with a truncation notice. Uncaught errors keep earlier output,
-write one line (TypeName: message) to stderr and exit 1.";
+    "Use print() for plain stdout, up to 4 MiB (4,194,304 bytes). Longer output is cut there, with
+a truncation notice on stderr and exit 1. A script and what it writes to sys.stderr each
+allow 65,536 UTF-8 bytes. sys.exit(status or message) works as in python3. Uncaught
+errors keep earlier output, write one line (TypeName: message) to stderr and exit 1.";
 
 #[cfg(all(feature = "http", feature = "tables"))]
 pub(crate) const CAPABILITY_DESCRIPTION: &str = describe!(
@@ -283,6 +287,7 @@ mod tests {
             "csv",
             "io (memory only)",
             "base64",
+            "sys (exit, stdout, stderr only)",
         ] {
             assert!(stdout.contains(phrase), "{phrase}");
         }
@@ -300,12 +305,17 @@ mod tests {
             for phrase in [
                 "print()",
                 "plain stdout",
-                "65,536",
-                "truncation notice",
+                "4 MiB",
+                "truncation notice on stderr",
                 "TypeName: message",
                 "stderr",
                 "exit 1",
             ] {
+                assert!(text.contains(phrase), "{phrase}: {text}");
+            }
+        }
+        for text in [&stdout, &sql_help] {
+            for phrase in ["4,194,304", "65,536", "sys.exit(status or message)"] {
                 assert!(text.contains(phrase), "{phrase}: {text}");
             }
         }
@@ -337,7 +347,8 @@ mod tests {
             "stdout is capped at 4 MiB (4,194,304 bytes)",
             "stderr is capped at 65,536 bytes",
             "There is no open()",
-            "json.loads(dekopon_subshell.run(\"fs cat big.json\").stdout)",
+            "r = dekopon_subshell.run(\"fs cat big.json\")\n  if r.returncode: sys.exit(r.stdout)\n",
+            "some bytes were replaced",
         ] {
             assert!(stdout.contains(phrase), "{phrase}");
         }

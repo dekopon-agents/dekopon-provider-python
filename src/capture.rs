@@ -1,151 +1,197 @@
-use std::cell::RefCell;
+//! What a script writes to its standard streams, and the small `sys` it writes and exits through.
+use std::{cell::RefCell, collections::TryReserveError};
 
-use rustpython_vm::{VirtualMachine, builtins::PyStrRef};
+use rustpython_vm::VirtualMachine;
 
-use crate::limits::STDOUT_BYTES;
+use crate::limits::{STDERR_BYTES, STDOUT_BYTES};
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Stream {
+    Stdout,
+    Stderr,
+}
+
+/// One stream's text up to its limit, and whether there was more.
+#[derive(Default)]
+pub(crate) struct Captured {
+    pub(crate) text: String,
+    pub(crate) cut: bool,
+}
+
+impl Captured {
+    fn append(&mut self, value: &str, limit: usize) -> Result<(), TryReserveError> {
+        if self.cut {
+            return Ok(());
+        }
+        let kept = &value[..value.floor_char_boundary(limit - self.text.len())];
+        let needed = self.text.len() + kept.len();
+        if needed > self.text.capacity() {
+            // Doubles as `push_str` would, but never past the limit, and a full memory is an error.
+            let capacity = needed.max(self.text.capacity() * 2).min(limit);
+            self.text.try_reserve_exact(capacity - self.text.len())?;
+        }
+        self.text.push_str(kept);
+        self.cut = kept.len() < value.len();
+        Ok(())
+    }
+}
 
 #[derive(Default)]
-struct Captured {
-    stdout: String,
-    truncated: bool,
+pub(crate) struct Streams {
+    pub(crate) stdout: Captured,
+    pub(crate) stderr: Captured,
 }
 
 thread_local! {
-    static CAPTURE: RefCell<Captured> = RefCell::new(Captured::default());
+    static CAPTURE: RefCell<Streams> = RefCell::new(Streams::default());
 }
 
-pub(crate) fn reset() {
-    CAPTURE.with(|capture| *capture.borrow_mut() = Captured::default());
+pub(crate) fn nothing_printed() -> bool {
+    CAPTURE.with(|capture| capture.borrow().stdout.text.is_empty())
 }
 
-pub(crate) fn is_empty() -> bool {
-    CAPTURE.with(|capture| capture.borrow().stdout.is_empty())
+/// Hand over what was captured and start again with nothing.
+pub(crate) fn take() -> Streams {
+    CAPTURE.with(RefCell::take)
 }
 
-fn take() -> Captured {
-    CAPTURE.with(|capture| capture.take())
-}
-
-pub(crate) fn take_stdout() -> String {
-    let Captured {
-        mut stdout,
-        truncated,
-    } = take();
-    if truncated {
-        if !stdout.ends_with('\n') {
-            stdout.push('\n');
-        }
-        stdout.push_str(&format!("[stdout truncated at {STDOUT_BYTES} bytes]\n"));
-    }
-    stdout
-}
-
-fn append(value: &str) {
+fn append(stream: Stream, value: &str) -> Result<(), TryReserveError> {
     CAPTURE.with(|capture| {
         let mut capture = capture.borrow_mut();
-        if capture.truncated {
-            return;
+        match stream {
+            Stream::Stdout => capture.stdout.append(value, STDOUT_BYTES),
+            Stream::Stderr => capture.stderr.append(value, STDERR_BYTES),
         }
-        let remaining = STDOUT_BYTES.saturating_sub(capture.stdout.len());
-        if value.len() <= remaining {
-            capture.stdout.push_str(value);
-            return;
-        }
-        capture
-            .stdout
-            .push_str(&value[..value.floor_char_boundary(remaining)]);
-        capture.truncated = true;
-    });
+    })
 }
 
-#[rustpython_vm::pymodule(name = "_dekopon_stdout")]
-pub(crate) mod stdout_module {
+/// What a script gets from `import sys`. `policy::install` puts it under that name.
+#[rustpython_vm::pymodule(name = "_dekopon_sys")]
+pub(crate) mod sys_module {
     use super::*;
+    use rustpython_vm::{
+        PyPayload, PyRef, PyResult,
+        builtins::PyStrRef,
+        class::PyClassImpl,
+        function::{ArgIterable, FuncArgs},
+        pyclass,
+    };
 
-    #[pyfunction]
-    fn write(value: PyStrRef) -> usize {
-        let value = value.to_string_lossy();
-        let characters = value.chars().count();
-        append(&value);
-        characters
-    }
-
-    #[pyfunction]
-    const fn flush() {}
-
-    #[pyfunction]
-    const fn isatty() -> bool {
-        false
+    #[pyattr]
+    fn stdout(vm: &VirtualMachine) -> PyRef<TextStream> {
+        TextStream::make_static_type();
+        TextStream(Stream::Stdout).into_ref(&vm.ctx)
     }
 
     #[pyattr]
-    const ENCODING: &str = "utf-8";
-}
+    fn stderr(vm: &VirtualMachine) -> PyRef<TextStream> {
+        TextStream::make_static_type();
+        TextStream(Stream::Stderr).into_ref(&vm.ctx)
+    }
 
-#[rustpython_vm::pymodule(name = "_dekopon_stderr")]
-pub(crate) mod stderr_module {
-    use super::*;
-
+    // Calls the interpreter's function instead of handing out an object of its `sys`.
     #[pyfunction]
-    fn write(value: PyStrRef) -> usize {
-        value.to_string_lossy().chars().count()
+    fn exit(args: FuncArgs, vm: &VirtualMachine) -> PyResult {
+        vm.sys_module.get_attr("exit", vm)?.call(args, vm)
     }
 
     #[pyfunction]
-    const fn flush() {}
-
-    #[pyfunction]
-    const fn isatty() -> bool {
-        false
+    fn __getattr__(name: PyStrRef, vm: &VirtualMachine) -> PyResult {
+        Err(vm.new_attribute_error(format!(
+            "module 'sys' has no attribute '{}' here, only exit, stdout and stderr",
+            name.to_string_lossy()
+        )))
     }
 
-    #[pyattr]
-    const ENCODING: &str = "utf-8";
+    #[pyclass(no_attr, module = "sys", name = "TextStream")]
+    #[derive(Debug, PyPayload)]
+    pub(crate) struct TextStream(Stream);
+
+    #[pyclass]
+    impl TextStream {
+        #[pymethod]
+        fn write(&self, value: PyStrRef, vm: &VirtualMachine) -> PyResult<usize> {
+            let text = value.to_string_lossy();
+            append(self.0, &text)
+                .map_err(|_| vm.new_memory_error("the script ran out of memory"))?;
+            Ok(text.chars().count())
+        }
+
+        #[pymethod]
+        fn writelines(&self, lines: ArgIterable<PyStrRef>, vm: &VirtualMachine) -> PyResult<()> {
+            for line in lines.iter(vm)? {
+                self.write(line?, vm)?;
+            }
+            Ok(())
+        }
+
+        #[pymethod]
+        const fn flush(&self) {}
+
+        #[pymethod]
+        const fn isatty(&self) -> bool {
+            false
+        }
+
+        #[pygetset]
+        const fn encoding(&self) -> &'static str {
+            "utf-8"
+        }
+    }
 }
 
 pub(crate) fn install(vm: &VirtualMachine) -> rustpython_vm::PyResult<()> {
-    let stdout = vm.import("_dekopon_stdout", 0)?;
-    let stderr = vm.import("_dekopon_stderr", 0)?;
-    vm.sys_module.set_attr("stdout", stdout.clone(), vm)?;
-    vm.sys_module.set_attr("__stdout__", stdout, vm)?;
-    vm.sys_module.set_attr("stderr", stderr.clone(), vm)?;
-    vm.sys_module.set_attr("__stderr__", stderr, vm)?;
+    let module = vm.import("_dekopon_sys", 0)?;
+    module.set_attr("__name__", vm.ctx.new_str("sys"), vm)?;
+    for (stream, original) in [("stdout", "__stdout__"), ("stderr", "__stderr__")] {
+        let object = module.get_attr(stream, vm)?;
+        vm.sys_module.set_attr(stream, object.clone(), vm)?;
+        vm.sys_module.set_attr(original, object, vm)?;
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{append, reset, take};
-    use crate::limits::STDOUT_BYTES;
+    use super::Captured;
 
     #[test]
-    fn truncates_at_a_utf8_boundary() {
-        reset();
-        append(&"a".repeat(STDOUT_BYTES - 1));
-        append("étail");
-        let captured = take();
-        assert_eq!(captured.stdout.len(), STDOUT_BYTES - 1);
-        assert!(captured.stdout.is_char_boundary(captured.stdout.len()));
-        assert!(captured.truncated);
+    fn cuts_at_a_utf8_boundary_and_keeps_nothing_after_it() {
+        let mut captured = Captured::default();
+        captured.append("abc", 4).unwrap();
+        assert!(!captured.cut);
+        captured.append("étail", 4).unwrap();
+        captured.append("z", 4).unwrap();
+        assert_eq!((captured.text.as_str(), captured.cut), ("abc", true));
+
+        let mut exact = Captured::default();
+        exact.append("abcd", 4).unwrap();
+        exact.append("", 4).unwrap();
+        assert_eq!((exact.text.as_str(), exact.cut), ("abcd", false));
     }
 
     #[test]
-    fn bounded_chunk_corpus_never_exceeds_or_splits_the_limit() {
+    fn chunks_of_any_width_never_exceed_or_split_the_limit() {
+        const LIMIT: usize = 65_536;
         for offset in 0..64 {
-            reset();
-            for index in 0..512 {
+            let mut captured = Captured::default();
+            let mut written = String::new();
+            for index in 0..4_096 {
                 let chunk = match (index + offset) % 5 {
                     0 => "ascii",
                     1 => "é",
                     2 => "🦀",
                     3 => "\n",
                     _ => "日本語",
-                };
-                append(&chunk.repeat((index % 17) + 1));
+                }
+                .repeat((index % 17) + 1);
+                captured.append(&chunk, LIMIT).unwrap();
+                written.push_str(&chunk);
+                assert!(captured.text.capacity() <= LIMIT);
             }
-            let captured = take();
-            assert!(captured.stdout.len() <= STDOUT_BYTES);
-            assert!(captured.stdout.is_char_boundary(captured.stdout.len()));
+            assert!(captured.cut);
+            assert!(captured.text.len() > LIMIT - 4);
+            assert!(written.starts_with(&captured.text));
         }
     }
 }
