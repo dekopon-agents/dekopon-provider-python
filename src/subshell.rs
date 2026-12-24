@@ -9,10 +9,73 @@ use dekopon_provider_sdk::provider::{ChildStdin, Spawn};
 use std::{
     cell::RefCell,
     collections::TryReserveError,
-    io::{ErrorKind, Read},
+    io::{self, ErrorKind, Read},
 };
 
 use crate::limits::{SCRIPT_BYTES, STDERR_BYTES, STDOUT_BYTES};
+
+mod side_by_side;
+
+/// A child script's end, with its stdout as raw bytes.
+struct Child {
+    status: u8,
+    stdout: Vec<u8>,
+    stderr: String,
+}
+
+/// Why there is no answer from a child script.
+#[derive(Debug)]
+enum SpawnFailure {
+    NotGranted,
+    Refused(String),
+    Read(io::Error),
+    OutOfMemory,
+}
+
+impl From<TryReserveError> for SpawnFailure {
+    fn from(_: TryReserveError) -> Self {
+        Self::OutOfMemory
+    }
+}
+
+/// What a script did, as text.
+#[derive(Debug)]
+struct Answer {
+    status: u8,
+    stdout: String,
+    stderr: String,
+    truncated: bool,
+}
+
+impl Answer {
+    fn read(
+        status: u8,
+        stdout: &[u8],
+        limit: usize,
+        stderr: &str,
+    ) -> Result<Self, TryReserveError> {
+        let stdout = bounded_utf8(stdout, limit)?;
+        Ok(Self {
+            status,
+            stderr: child_stderr(stderr, stdout.replaced)?,
+            stdout: stdout.text,
+            truncated: stdout.truncated,
+        })
+    }
+
+    /// Drops at least `bytes` from the end of a longer stdout, all of a shorter one, and returns
+    /// how many went.
+    fn cut(&mut self, bytes: usize) -> usize {
+        let before = self.stdout.len();
+        let kept = self
+            .stdout
+            .floor_char_boundary(before.saturating_sub(bytes));
+        self.stdout.truncate(kept);
+        self.stdout.shrink_to_fit();
+        self.truncated = true;
+        before - kept
+    }
+}
 
 thread_local! {
     static INVOCATION_SPAWN: RefCell<Option<Spawn>> = const { RefCell::new(None) };
@@ -95,9 +158,10 @@ fn child_stderr(raw: &str, replaced: bool) -> Result<String, TryReserveError> {
 pub(crate) mod subshell_module {
     use super::*;
     use rustpython_vm::{
-        FromArgs, PyObjectRef, PyRef,
-        builtins::{PyStrRef, PyUtf8StrRef},
+        FromArgs, PyObjectRef, PyRef, TryFromObject,
+        builtins::{PyStr, PyStrRef, PyUtf8StrRef},
         class::PyClassImpl,
+        function::ArgIterable,
         pyclass,
     };
 
@@ -169,9 +233,7 @@ pub(crate) mod subshell_module {
     #[pyfunction]
     fn run(args: RunArgs, vm: &VirtualMachine) -> PyResult<CompletedRun> {
         let script = args.script.as_str();
-        if script.len() > SCRIPT_BYTES {
-            return Err(exception(vm, error(vm), "script exceeds 65536 UTF-8 bytes"));
-        }
+        check_size(script, vm)?;
         let stdin = match args.stdin {
             None => ChildStdin::None,
             Some(value) if value.downcast_ref::<Inherit>().is_some() => ChildStdin::Inherit,
@@ -179,44 +241,96 @@ pub(crate) mod subshell_module {
                 return Err(vm.new_type_error("stdin must be None or dekopon_subshell.INHERIT"));
             }
         };
-        INVOCATION_SPAWN.with(|slot| {
-            let handle = slot.borrow();
-            let spawn = handle
-                .as_ref()
-                .ok_or_else(|| exception(vm, error(vm), "spawn not granted"))?;
-            let mut child = spawn
-                .run(script, stdin)
-                .map_err(|failure| exception(vm, error(vm), &failure.to_string()))?;
-            let mut raw = Vec::new();
-            let read = (&mut child.stdout)
-                .take(STDOUT_BYTES as u64 + 1)
-                .read_to_end(&mut raw);
-            let exit = child.wait();
-            let out_of_memory = || vm.new_memory_error("the script ran out of memory");
-            read.map_err(|failure| {
-                if failure.kind() == ErrorKind::OutOfMemory {
-                    out_of_memory()
-                } else {
-                    let message = format!("child stdout could not be read: {failure}");
-                    exception(vm, error(vm), &message)
-                }
-            })?;
-            let stdout = bounded_utf8(&raw, STDOUT_BYTES).map_err(|_| out_of_memory())?;
-            let stderr =
-                child_stderr(&exit.stderr, stdout.replaced).map_err(|_| out_of_memory())?;
-            Ok(CompletedRun {
-                returncode: exit.status,
-                stdout: vm.ctx.new_str(stdout.text),
-                stderr,
-                truncated: stdout.truncated,
-            })
-        })
+        let child = spawn(script, stdin, STDOUT_BYTES).map_err(|failure| raised(&failure, vm))?;
+        let answer = Answer::read(child.status, &child.stdout, STDOUT_BYTES, &child.stderr)
+            .map_err(|failure| raised(&failure.into(), vm))?;
+        Ok(completed(answer, vm))
     }
+
+    #[pyfunction]
+    fn run_all(scripts: PyObjectRef, vm: &VirtualMachine) -> PyResult<Vec<PyObjectRef>> {
+        // A string is iterable too, and would run letter by letter.
+        if scripts.downcast_ref::<PyStr>().is_some() {
+            return Err(vm.new_type_error("run_all takes a list of scripts: run_all([script])"));
+        }
+        let scripts: Vec<PyUtf8StrRef> = ArgIterable::<PyObjectRef>::try_from_object(vm, scripts)?
+            .iter(vm)?
+            .map(|script| script?.try_into_value(vm))
+            .collect::<PyResult<_>>()?;
+        let scripts: Vec<&str> = scripts.iter().map(|script| script.as_str()).collect();
+        for script in &scripts {
+            check_size(script, vm)?;
+        }
+        let answers = side_by_side::gather(&scripts, |script, limit| {
+            spawn(script, ChildStdin::None, limit)
+        })
+        .map_err(|failure| raised(&failure, vm))?;
+        Ok(answers
+            .into_iter()
+            .map(|answer| completed(answer, vm).into_pyobject(vm))
+            .collect())
+    }
+
+    fn check_size(script: &str, vm: &VirtualMachine) -> PyResult<()> {
+        if script.len() > SCRIPT_BYTES {
+            return Err(exception(vm, error(vm), "script exceeds 65536 UTF-8 bytes"));
+        }
+        Ok(())
+    }
+
+    fn completed(answer: Answer, vm: &VirtualMachine) -> CompletedRun {
+        CompletedRun {
+            returncode: answer.status,
+            stdout: vm.ctx.new_str(answer.stdout),
+            stderr: answer.stderr,
+            truncated: answer.truncated,
+        }
+    }
+
+    fn raised(failure: &SpawnFailure, vm: &VirtualMachine) -> PyBaseExceptionRef {
+        let message = match failure {
+            SpawnFailure::OutOfMemory => {
+                return vm.new_memory_error("the script ran out of memory");
+            }
+            SpawnFailure::NotGranted => "spawn not granted".to_owned(),
+            SpawnFailure::Refused(refusal) => refusal.clone(),
+            SpawnFailure::Read(cause) => format!("child stdout could not be read: {cause}"),
+        };
+        exception(vm, error(vm), &message)
+    }
+}
+
+/// Runs one child to its end and keeps `limit` bytes of its stdout, and one more if there was more.
+fn spawn(script: &str, stdin: ChildStdin, limit: usize) -> Result<Child, SpawnFailure> {
+    INVOCATION_SPAWN.with(|slot| {
+        let handle = slot.borrow();
+        let spawn = handle.as_ref().ok_or(SpawnFailure::NotGranted)?;
+        let mut child = spawn
+            .run(script, stdin)
+            .map_err(|refusal| SpawnFailure::Refused(refusal.to_string()))?;
+        let mut stdout = Vec::new();
+        let read = (&mut child.stdout)
+            .take(limit as u64 + 1)
+            .read_to_end(&mut stdout);
+        let exit = child.wait();
+        read.map_err(|cause| match cause.kind() {
+            ErrorKind::OutOfMemory => SpawnFailure::OutOfMemory,
+            _ => SpawnFailure::Read(cause),
+        })?;
+        Ok(Child {
+            status: exit.status,
+            stdout,
+            stderr: exit.stderr,
+        })
+    })
 }
 
 fn exception(vm: &VirtualMachine, class: PyTypeRef, message: &str) -> PyBaseExceptionRef {
     vm.new_exception_msg(class, message.to_owned().into())
 }
+
+#[cfg(test)]
+mod shell_tests;
 
 #[cfg(test)]
 mod tests {

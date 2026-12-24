@@ -55,6 +55,9 @@ dekopon-broker = "=0.106.0"
 dekopon-capability = "=0.106.0"
 dekopon-core = "=0.106.0"
 dekopon-storage-host = "=0.106.0"
+# The shell itself, for `run_all`'s script. Its background jobs are newer than the SDK pinned here.
+dekopon-shell = "=0.131.0"
+dekopon-process = "=0.131.0"
 sha2 = "=0.11.0"
 tempfile = "=3.27.0"
 tokio = { version = "=1.53.3", default-features = false, features = ["macros", "rt-multi-thread", "sync"] }

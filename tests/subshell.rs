@@ -200,6 +200,20 @@ fn subshell_errors_and_closed_imports() {
         assert_eq!(refused, "SubshellError: script exceeds 65536 UTF-8 bytes\n");
         let bad_input = failure(&local, &format!("s.run({PIPELINE:?}, input=b'data')"));
         assert!(bad_input.starts_with("TypeError: "), "{bad_input}");
+        let oversized = failure(&local, "s.run_all(['true', 'x' * 65537])");
+        assert_eq!(
+            oversized,
+            "SubshellError: script exceeds 65536 UTF-8 bytes\n"
+        );
+        // Each letter would otherwise run as a script.
+        assert_eq!(
+            failure(&local, "s.run_all('gh pr list')"),
+            "TypeError: run_all takes a list of scripts: run_all([script])\n"
+        );
+        for scripts in ["['true', 1]", "None"] {
+            let refused = failure(&local, &format!("s.run_all({scripts})"));
+            assert!(refused.starts_with("TypeError: "), "{refused}");
+        }
         for module in ["subprocess", "os", "socket", "ctypes"] {
             let denied = failure(&local, &format!("import {module}"));
             assert!(denied.starts_with("ImportError: "), "{module}: {denied}");
