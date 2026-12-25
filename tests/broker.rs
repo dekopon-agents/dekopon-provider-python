@@ -1,5 +1,5 @@
 //! Real-component, authorized invocation and pure CLI proposal witnesses.
-use dekopon_broker_host::BrokerHostError;
+use dekopon_broker_host::{BrokerHostError, StorageRejection};
 use dekopon_provider_sdk::{CommandRunOutcome, provider};
 use dekopon_provider_sdk_testkit::HarnessError;
 use dekopon_provider_sdk_testkit::{Harness, Native, conformance};
@@ -451,7 +451,7 @@ fn sql_grant_cannot_expand_old_eval_and_ungranted_storage_fails_closed() {
         Harness::<PythonProvider>::get(&path)
             .call("python.sqlite-eval", json!({"script":"import sqlite3"})),
         Err(HarnessError::Invocation(failure))
-            if matches!(*failure.error, BrokerHostError::StorageCallRejected { reason: "disabled", .. })
+            if matches!(*failure.error, BrokerHostError::StorageCallRejected { reason: StorageRejection::Disabled, .. })
     ));
     for input in [
         json!({"script":"", "filename":"main.db"}),

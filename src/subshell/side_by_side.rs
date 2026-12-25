@@ -106,7 +106,8 @@ impl Answers {
 /// It prints `<index>` on a line when it starts a job. For a job that has ended it prints `<bytes
 /// sent> <bytes written> <end bytes> <index> <status>` on a line, then both files. A small one
 /// goes out as soon as it is waited for, so it is safe if the shell then stops. The others follow,
-/// smallest first, in what is left of 4 MiB and the one byte that shows a cut.
+/// smallest first, in what is left of 4 MiB and the one byte that shows a cut. A job that the shell
+/// had to stop, for its time or its memory, hands no file back, so an empty one stands in.
 fn joined(scripts: &[&str]) -> Option<String> {
     // No script may touch the files and variables used here.
     let mut own = "run_all".to_owned();
@@ -114,7 +115,7 @@ fn joined(scripts: &[&str]) -> Option<String> {
         own.push('_');
     }
     let room = STDOUT_BYTES + 1;
-    // Cutting a file holds it twice, and a shell holds 32 MiB.
+    // Cutting a file holds it twice, so a larger one is left whole.
     let cuttable = 3 * STDOUT_BYTES;
     let finish = format!(
         r#"done
@@ -141,6 +142,7 @@ done
 while [ ${own}_next -lt ${own}_count ]; do
 wait ${{{own}_jobs[${own}_next]}} 2>>{own}_end_${own}_next
 {own}_status=$?
+: >>{own}_out_${own}_next
 {own}_ended $(wc -c {own}_out_${own}_next) $(wc -c {own}_end_${own}_next) ${own}_next ${own}_status
 {own}_next=$(({own}_next + 1))
 done

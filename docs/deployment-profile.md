@@ -16,8 +16,8 @@ a linear-memory bound, and a per-memory cap is not a container-RSS or aggregate-
 | `dekopon:clock/wall@1.1.0` | invocation-only SDK wall clock (`time.time()`) |
 | `dekopon:clock/monotonic@1.1.0` | invocation-only SDK monotonic clock (`time.monotonic()`) |
 | `dekopon:random/source@0.1.0` | invocation-scoped SDK OS entropy |
-| `dekopon:spawn/run@0.1.0` | invocation-scoped `dekopon_subshell` child scripts |
-| `dekopon:storage/durable-files@0.1.1` | separately authorized SQL capability; interim metadata probe only, no open or write |
+| `dekopon:spawn/run@0.2.0` | invocation-scoped `dekopon_subshell` child scripts |
+| `dekopon:storage/durable-files@0.2.0` | separately authorized SQL capability; interim metadata probe only, no open or write |
 
 No WASI, OS process or socket import is present. The separate fail-closed
 `python.sqlite-eval` capability adds a durable-files import, but `python.eval`
@@ -42,8 +42,8 @@ Current default and all-feature artifact hashes are feature-specific and must be
 against their matching built-component tests; the historical hash above is not either build.
 
 The release profile uses `opt-level = "s"`, fat LTO, one codegen unit, abort-on-panic and symbol
-stripping. This is the local shared-build digest, not a published release digest; release validates the artifact and checksum again. Core SDK/testkit are pinned to the published 0.33.0 crates
-and the DataFusion fork to `cf3778098ad3ea283ecd8ee2a991be7d9a29750c`.
+stripping. This is the local shared-build digest, not a published release digest; release validates the artifact and checksum again. `Cargo.toml` pins the published SDK and testkit
+crates and the DataFusion fork's commit.
 
 ## Broker profile and workload evidence
 
