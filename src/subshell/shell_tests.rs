@@ -78,9 +78,14 @@ impl Shell {
     /// Whether `ready` came true before `stop` did or patience ran out.
     fn until(&self, ready: impl Fn(&Seen) -> bool, stop: impl Fn() -> bool) -> bool {
         let deadline = Instant::now() + PATIENCE;
+        self.unless(ready, || stop() || Instant::now() > deadline)
+    }
+
+    /// Whether `ready` came true before `stop` did.
+    fn unless(&self, ready: impl Fn(&Seen) -> bool, stop: impl Fn() -> bool) -> bool {
         let mut seen = self.seen.0.lock().unwrap();
         while !ready(&seen) {
-            if stop() || Instant::now() > deadline {
+            if stop() {
                 return false;
             }
             seen = self
@@ -326,8 +331,9 @@ impl JobControl for Shell {
         ids.iter()
             .map(|id| {
                 let ended = |seen: &Seen| seen.results.get(id).cloned().flatten();
+                // As the host does: only the script's own limits end a wait, however slow the job.
                 Ok(
-                    if self.until(|seen| ended(seen).is_some(), || !keep_waiting()) {
+                    if self.unless(|seen| ended(seen).is_some(), || !keep_waiting()) {
                         JobWait::Exited(self.update(|seen| ended(seen).unwrap()))
                     } else {
                         JobWait::Interrupted
@@ -648,8 +654,10 @@ fn a_script_that_needs_too_much_memory_says_why_and_leaves_the_others_whole() {
     let shell = Shell::new(6);
     let ran = shell.run_all(&["echo a", &hungry, "echo b; exit 3"]);
     let error = ran[1][1].as_str().unwrap();
+    // The shell may first name the command that was still writing when the script was stopped.
+    let reason = error.lines().last().unwrap_or_default();
     assert!(
-        error.starts_with("dekopon-shell: the script needed more than 256 MiB of memory"),
+        reason.starts_with("dekopon-shell: the script needed more than 256 MiB of memory"),
         "{ran}"
     );
     assert_eq!(
