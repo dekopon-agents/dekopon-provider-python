@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-25
+
+### Added
+
+- `dekopon_subshell.run_all` runs several scripts side by side and returns their results in the order given.
+
+### Changed
+
+- A script's exit status, `sys.stderr` and `sys.exit` work as in `python3`, and printed text arrives whole up to 4 MiB (65,536 bytes before). Text over that is cut, with a line on stderr and status 1.
+- The interpreter is built from the dekopon-agents fork of RustPython instead of vendored copies.
+
 ### Fixed
 
 - `json.loads` raises `JSONDecodeError` on a broken number, such as `[1-2]`, `1e` or a bare date, instead of ending in a host trap that lost the script's output. It also refuses `1.` and `01`, which it used to read as numbers.
