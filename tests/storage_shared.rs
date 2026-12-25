@@ -1,7 +1,7 @@
 //! Two real components, one owner-selected agent namespace, distinct invocations.
 use dekopon_broker::{
     Broker, BrokerBuildError, BrokerLimits, ConstraintCatalog, ConstraintSet, IdentityDirectory,
-    InMemoryAuditLog, PolicyEngine, PolicyWorld,
+    PolicyEngine, PolicyWorld,
 };
 use dekopon_broker_host::{
     BrokerHostLimits, BrokerHostOptions, BrokerProviderRegistry, CompiledCacheMode, Streams,
@@ -11,18 +11,10 @@ use dekopon_capability::{
     EffectKind, ExecutionConstraints, ProposedInvocation, StorageAccess, StorageConstraints,
     StorageInterface, StorageScope, broker::AuthorizationGate,
 };
-use dekopon_core::{
-    Actor, AgentId, CapabilityId, InvocationId, PrincipalId, ProviderId, RiskLevel, Subject,
-    TraceId,
-};
-use dekopon_storage_host::{
-    ContinuityPolicy, StorageGrant, StorageGrantRequest, StorageHost, StorageLimits,
-};
+use dekopon_core::{Actor, AgentId, CapabilityId, InvocationId, ProviderId, RiskLevel, TraceId};
+use dekopon_storage_host::{StorageGrant, StorageGrantRequest, StorageHost, StorageLimits};
 use serde_json::{Value, json};
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
-};
+use std::sync::atomic::{AtomicU64, Ordering};
 static INVOCATION: AtomicU64 = AtomicU64::new(0);
 
 // Turso SQL's release workflow builds and attests this asset; the digest is its .sha256 sidecar.
@@ -113,15 +105,10 @@ fn grant_in_namespace(
             StorageAccess::ReadWrite,
             StorageScope::Agent,
             "storage-test-agent".parse::<AgentId>().unwrap(),
-            "drn:slack:user:t0123abc:u99999999"
-                .parse::<Subject>()
-                .unwrap(),
             "slack",
             "testkit-transport",
             "c0123abc",
             "c0123abc:1712345678.000100",
-            ContinuityPolicy::Relaxed,
-            b"same-authority".to_vec(),
         )
         .with_shared_namespace(namespace),
     )
@@ -281,18 +268,12 @@ async fn invoke(
             scope,
             retention: Default::default(),
             namespace,
+            isolation: Default::default(),
         }),
         secret_use: None,
     };
     let authorized = AuthorizationGate::new()
-        .authorize(
-            proposed,
-            provider,
-            "test-decision".into(),
-            "test-broker".parse::<PrincipalId>().unwrap(),
-            "48a7cea3db9b9bf087e58bdff6e7a4260a0227b90ba0fceb97060a3c76e004e1".into(),
-            constraints,
-        )
+        .authorize(proposed, provider, constraints)
         .map_err(|e| format!("authorize: {e}"))?;
     let (writer, reader) = std::os::unix::net::UnixStream::pair().unwrap();
     let captured = std::thread::spawn(move || {
@@ -337,8 +318,6 @@ fn storage_set(
     namespace: Option<&str>,
 ) -> ConstraintSet {
     ConstraintSet {
-        default_secret_use: None,
-        route: Default::default(),
         provider: provider.parse().unwrap(),
         effect: EffectKind::LocalWrite,
         risk: if provider == "python" {
@@ -354,6 +333,7 @@ fn storage_set(
                 scope,
                 retention: Default::default(),
                 namespace: namespace.map(|name| name.parse().unwrap()),
+                isolation: Default::default(),
             }),
             ..Default::default()
         },
@@ -364,7 +344,7 @@ fn broker_load(
     registry: BrokerProviderRegistry,
     python: ConstraintSet,
     turso: ConstraintSet,
-) -> Result<Broker<InMemoryAuditLog>, BrokerBuildError> {
+) -> Result<Broker, BrokerBuildError> {
     let world = PolicyWorld::new(
         ["test-peer".parse().unwrap()],
         registry
@@ -382,7 +362,6 @@ fn broker_load(
         ])
         .unwrap(),
         IdentityDirectory::empty(),
-        Arc::new(InMemoryAuditLog::new(4).unwrap()),
         BrokerLimits::default(),
     )
 }
@@ -450,7 +429,7 @@ async fn broker_config_load_checks_local_null_invalid_and_conflicting_namespaces
             broker_load(
                 load().await.unwrap(),
                 python(
-                    StorageScope::PrivateConversation,
+                    StorageScope::SharedConversation,
                     StorageInterface::DurableFiles
                 ),
                 storage_set(
@@ -468,7 +447,7 @@ async fn broker_config_load_checks_local_null_invalid_and_conflicting_namespaces
         matches!(
             broker_load(
                 load().await.unwrap(),
-                python(StorageScope::Agent, StorageInterface::Jsonl),
+                python(StorageScope::Agent, StorageInterface::Workspace),
                 storage_set(
                     "turso",
                     StorageInterface::DurableFiles,
@@ -478,7 +457,7 @@ async fn broker_config_load_checks_local_null_invalid_and_conflicting_namespaces
             ),
             Err(BrokerBuildError::ConflictingStorageNamespaces { .. })
         ),
-        "mixed interfaces must refuse at broker load"
+        "named namespace on a workspace must refuse at broker load"
     );
     let python_script = |script: &str| json!({"script":script});
     let registry = load().await.unwrap();
@@ -518,7 +497,7 @@ async fn built_python_and_turso_cross_read_persisted_rows_both_directions() {
         Some(host.clone()),
     )
     .await
-    .expect("0.47 host loads both 0.33 SDK components");
+    .expect("the host loads both components");
     let python = |script: &str| json!({"script":script});
     let python_run = |capability, input| {
         invoke(

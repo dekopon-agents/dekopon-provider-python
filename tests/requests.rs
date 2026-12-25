@@ -176,7 +176,7 @@ fn host_call_budget_survives_guest_exception_handler() {
         matches!(
             failure.error.as_ref(),
             BrokerHostError::HostCallRejected {
-                reason: HostCallRejection::Http(PolicyViolation::HostCallLimit),
+                reason: HostCallRejection::Http(PolicyViolation::HostCallLimit { .. }),
                 ..
             }
         ),

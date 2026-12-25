@@ -6,7 +6,7 @@ read-only `python.eval` and a separately authorized local-write `python.sqlite-e
 and writes the script's printed text to stdout. A Dekopon shell
 reaches it through the `python` command word. Version 0.10.1 adds `Connection.executemany` to `python sql`
 and keeps a comment-led `execute` write pending until `commit()`; 0.10.0 added broker-entropy `random`
-and `secrets`, invocation-clock UTC `datetime` and `statistics`. Both releases pin the published Dekopon SDK 0.33.0. It exports `run-command` through
+and `secrets`, invocation-clock UTC `datetime` and `statistics`. It exports `run-command` through
 the current provider world.
 
 > **Release status: owner-approved.** The owner accepted the exact LGPL dependencies for this
@@ -25,7 +25,7 @@ CI or distribution variant. Ordinary Cargo builds include `dekopon_requests`.
 The component imports exactly `dekopon:stdio/streams@0.1.0`,
 `dekopon:http/client@1.1.0`, `dekopon:clock/wall@1.1.0`,
 `dekopon:clock/monotonic@1.1.0`, `dekopon:random/source@0.1.0`,
-`dekopon:spawn/run@0.1.0`, and `dekopon:storage/durable-files@0.1.1`.
+`dekopon:spawn/run@0.2.0`, and `dekopon:storage/durable-files@0.2.0`.
 The broker must link all seven even for pure scripts,
 which succeed without HTTP or child-script grants.
 The SDK clocks back invocation-only `time` and UTC `datetime` readers. `random` and
@@ -182,8 +182,9 @@ The adapter checkpoints committed WAL frames on every invocation. Grant `storage
 constraints on one capability. Spawn is deliberately omitted from `python.sqlite-eval`:
 a child `turso exec` on the same namespace could wait on the parent's storage lock.
 An absent or null namespace instead selects Python-local storage. Existing `python.eval` grants cannot
-invoke SQL, and `python -c` still cannot import `sqlite3`. This tree uses Dekopon SDK, broker-host
-and testkit 0.106.0. The cross-provider storage test still verifies the checksum-pinned Turso
+invoke SQL, and `python -c` still cannot import `sqlite3`. Every Dekopon crate in this
+tree, SDK, broker host and testkit included, is 0.133.0, and the component loads on a broker from
+0.128.0 on. The cross-provider storage test still verifies the checksum-pinned Turso
 0.7.0 release artifact. Deployment must supply the broker's owner-selected namespace binding.
 This component supplies no grant.
 
@@ -306,8 +307,9 @@ no slot is free or a script does not parse, the first script runs as a child of 
 - No script is run twice. If the shell stops before a script's result comes back, that script has a
   nonzero `returncode`, the shell's last output as `stdout`, and a `stderr` that says so. It may
   have run. This happens when the scripts that run at the same time write more than the shell can
-  hold: 32 MiB with its default limits, or about 14 MiB from one of them. Small results still come
-  back.
+  hold, which is 256 MiB. Small results still come back.
+- A script that needs more memory or time than the shell gives it has a nonzero `returncode` and the
+  shell's reason as `stdout`. What it had printed is lost. The others are whole.
 - If the parent script's time runs out first, scripts already started go on as background jobs.
 - Each script has `run`'s size limit, and gets no stdin. Files and variables are its own. A plain
   string raises `TypeError`.
@@ -396,7 +398,7 @@ separately granted `python.sqlite-eval` persists bounded SQL in broker-owned `ma
 ## Denied authority and determinism
 
 The exact component contract allows only Dekopon stdio, HTTP 1.1, wall and monotonic clocks,
-OS entropy, spawn 0.1, and `dekopon:storage/durable-files@0.1.1` (only for `python.sqlite-eval`). There is no WASI, JS/browser, host environment, filesystem, raw
+OS entropy, spawn 0.2, and `dekopon:storage/durable-files@0.2.0` (only for `python.sqlite-eval`). There is no WASI, JS/browser, host environment, filesystem, raw
 socket, arbitrary filesystem storage, OS subprocess, dynamic loading, or generic provider dispatch. Entropy is a broker import; the clocks back `time` and UTC `datetime` only during invocation. Imports including `os`, `hashlib`, `hmac`, `socket`,
 `ssl`, `subprocess`, `threading`, `ctypes`, `tkinter`, and `webbrowser` are denied.
 The interpreter's `sys` is denied too: `import sys` gives only `exit`, `stdout` and `stderr`.
