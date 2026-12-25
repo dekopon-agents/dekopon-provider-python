@@ -57,8 +57,16 @@ impl Shell {
         }
     }
 
+    /// A busy machine must not end a script before the limit that its test is about.
+    fn limits() -> Limits {
+        Limits {
+            timeout: 10 * PATIENCE,
+            ..Limits::default()
+        }
+    }
+
     fn interpreter() -> Interpreter {
-        Interpreter::new(Limits::default(), threads())
+        Interpreter::new(Self::limits(), threads())
     }
 
     fn update<R>(&self, change: impl FnOnce(&mut Seen) -> R) -> R {
@@ -94,7 +102,7 @@ impl Shell {
 
     /// Limits of its own, as each script has and as each job has.
     fn tree(&self) -> TreeContext {
-        TreeContext::new(Limits::default(), self.calls.clone(), threads())
+        TreeContext::new(Self::limits(), self.calls.clone(), threads())
             .with_cancel(vec![self.stop.clone()])
     }
 
@@ -141,8 +149,14 @@ fn children(scripts: &[&str], mut run: impl FnMut(&str) -> ChildScript) -> Vec<C
 }
 
 fn threads() -> ShellThreads {
-    static RUNTIME: LazyLock<tokio::runtime::Runtime> =
-        LazyLock::new(|| tokio::runtime::Runtime::new().unwrap());
+    static RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
+        let tests = std::env::current_exe().unwrap();
+        let worker = tests.ancestors().nth(2).unwrap();
+        let worker = worker.join("examples/script-process");
+        assert!(worker.exists(), "run cargo build --example script-process");
+        dekopon_shell::set_worker_executable(worker).unwrap();
+        tokio::runtime::Runtime::new().unwrap()
+    });
     ShellThreads::new(64, RUNTIME.handle().clone())
 }
 
@@ -256,10 +270,15 @@ impl JobControl for Shell {
             Ok(id)
         })?;
         let shell = self.clone();
+        let tree = self.tree();
+        let started = Self::interpreter()
+            .start_seed(seed, &tree)
+            .inspect_err(|_| {
+                self.update(|seen| seen.results.remove(&id));
+            })?;
         std::thread::spawn(move || {
-            let tree = shell.tree();
-            let completion = seed.completion.clone();
-            let ran = Self::interpreter().run_seed(seed, &shell, &tree);
+            let completion = started.seed().completion.clone();
+            let ran = started.run(&shell, &tree);
             let result = Arc::new(JobResult {
                 outcome: if ran.exit_code == ExitCode::SUCCESS {
                     JobOutcome::Succeeded
@@ -291,6 +310,7 @@ impl JobControl for Shell {
             free: self.slots - running,
             maximum: self.slots,
             runtime: tree.remaining(),
+            calls_left: tree.calls().left(),
         }
     }
 
@@ -591,7 +611,7 @@ fn a_script_the_shell_ends_early_says_why_and_leaves_the_others_whole() {
 
 #[test]
 fn big_outputs_that_together_pass_what_the_shell_holds_leave_the_others_whole() {
-    // Four of 10 MiB, and the shell holds 32.
+    // Four of 10 MiB. Each job cuts its own to a little over 4.
     let big = format!("big {}", 10 * 1024 * 1024);
     let ran = Shell::new(6).run_all(&["echo a", &big, &big, &big, &big, "echo b; exit 3"]);
     assert_eq!(ran[0], json!([0, "a\n", "", false]));
@@ -605,11 +625,12 @@ fn big_outputs_that_together_pass_what_the_shell_holds_leave_the_others_whole() 
 
 #[test]
 fn a_shell_that_runs_out_of_room_keeps_what_it_had_printed_and_runs_nothing_twice() {
-    let big = format!("meet 0 x; big {}", 14 * 1024 * 1024);
-    let shell = Shell::new(4);
-    let ran = shell.run_all(&["echo a", &big, &big, &big]);
+    // Five of 60 MiB, and the shell holds 256.
+    let big = format!("meet 0 x; big {}", 60 * 1024 * 1024);
+    let shell = Shell::new(6);
+    let ran = shell.run_all(&["echo a", &big, &big, &big, &big, &big]);
     assert_eq!(ran[0], json!([0, "a\n", "", false]));
-    for n in 1..4 {
+    for n in 1..6 {
         assert_eq!(ran[n][0], 2, "{ran}");
         assert!(
             ran[n][2]
@@ -618,7 +639,28 @@ fn a_shell_that_runs_out_of_room_keeps_what_it_had_printed_and_runs_nothing_twic
                 .starts_with("run_all: the shell stopped")
         );
     }
-    assert_eq!(shell.update(|seen| seen.started), 3);
+    assert_eq!(shell.update(|seen| seen.started), 5);
+}
+
+#[test]
+fn a_script_that_needs_too_much_memory_says_why_and_leaves_the_others_whole() {
+    let hungry = format!("meet 0 x; x=$(big {})", 300 * 1024 * 1024);
+    let shell = Shell::new(6);
+    let ran = shell.run_all(&["echo a", &hungry, "echo b; exit 3"]);
+    let error = ran[1][1].as_str().unwrap();
+    assert!(
+        error.starts_with("dekopon-shell: the script needed more than 256 MiB of memory"),
+        "{ran}"
+    );
+    assert_eq!(
+        ran,
+        json!([
+            [0, "a\n", "", false],
+            [2, error, "", false],
+            [3, "b\n", "", false]
+        ])
+    );
+    assert_eq!(shell.update(|seen| seen.started), 1);
 }
 
 #[test]

@@ -45,7 +45,7 @@ Python import hook:
 - the component imports exactly `dekopon:stdio/streams@0.1.0`,
   `dekopon:http/client@1.1.0`, `dekopon:clock/wall@1.1.0`,
   `dekopon:clock/monotonic@1.1.0`, `dekopon:random/source@0.1.0`, and
-  `dekopon:spawn/run@0.1.0`, and `dekopon:storage/durable-files@0.1.1`;
+  `dekopon:spawn/run@0.2.0`, and `dekopon:storage/durable-files@0.2.0`;
 - there is no WASI adapter, JavaScript/browser binding, environment, filesystem, raw socket,
   OS-subprocess, dynamic-library, or generic provider-dispatch import; the clocks and
   entropy are available through broker handles; bounded invocation clock and broker entropy facades are Python-visible;
@@ -159,8 +159,8 @@ store, async yields occur at most every `min(fuel, 10,000)` units, and Tokio app
 The broker linker provides the seven declared interfaces. The new storage import
 is inaccessible to `python.eval`; only separately granted `python.sqlite-eval` opens
 broker-owned `main.db` through the shared Turso adapter. Never combine HTTP and storage
-constraints on a single invocation. The guest SDK remains 0.33.0; the built-component
-shared-namespace test uses broker-host 0.47.0, which owns the grant and namespace binding.
+constraints on a single invocation. The built-component shared-namespace
+test uses the real broker host, which owns the grant and namespace binding.
 No grant or binding is included in the provider component. Retain explicit host resource ceilings.
 
 A 64 MiB memory limit is per linear memory, not process RSS. The profiled configuration sets
