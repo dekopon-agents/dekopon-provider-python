@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-26
+
+- Follow the shared workflows at main (#61)
+- build: move to Dekopon 0.133.0, with spawn and durable-files at 0.2.0 (#64)
+- Clarify which Python capability can write the shared database (#65)
+- Release from main, without a pull request (#63)
+
 ## [0.13.0] - 2026-12-25
 
 ### Added
