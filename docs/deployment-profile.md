@@ -1,11 +1,11 @@
-# Deployment profile — v0.8.0 combined toolkit and child scripts
+# Deployment profile
 
 The default provider combines a fresh RustPython interpreter, bounded numeric functions and
 scoped child shell scripts. In-memory DataFusion SQL requires the optional `tables` feature. The
 broker's configured limits and measured component properties below are different kinds of evidence: an artifact file size is not
 a linear-memory bound, and a per-memory cap is not a container-RSS or aggregate-admission cap.
 
-## Decoded import contract and artifact
+## Current import contract
 
 `wasm-tools component wit python-provider.wasm` decodes exactly these imports:
 
@@ -17,11 +17,13 @@ a linear-memory bound, and a per-memory cap is not a container-RSS or aggregate-
 | `dekopon:clock/monotonic@1.1.0` | invocation-only SDK monotonic clock (`time.monotonic()`) |
 | `dekopon:random/source@0.1.0` | invocation-scoped SDK OS entropy |
 | `dekopon:spawn/run@0.2.0` | invocation-scoped `dekopon_subshell` child scripts |
-| `dekopon:storage/durable-files@0.2.0` | separately authorized SQL capability; interim metadata probe only, no open or write |
+| `dekopon:storage/durable-files@0.2.0` | read/write access to `main.db` for `python.sqlite-eval` only |
 
-No WASI, OS process or socket import is present. The separate fail-closed
-`python.sqlite-eval` capability adds a durable-files import, but `python.eval`
-remains read-only; no storage rollout is included in this interim build. Spawn invokes a Dekopon child
+The separately authorized `python.sqlite-eval` capability reads and writes broker-owned
+`main.db` in the granted namespace. Other providers with access to that namespace can
+read committed changes. The read-only `python.eval` capability cannot import `sqlite3`.
+
+No WASI, OS process or socket import is present. Spawn invokes a Dekopon child
 shell script on the same invocation authority, not an OS process import; it supplies no
 new grants. With `INHERIT`, the child takes the rest of parent stdin (which may be read
 ahead); do not read parent stdin after it returns. Non-empty child stdout ends in a
@@ -31,6 +33,8 @@ in stdout, and stderr says when the host dropped output past 8 MiB. A child pani
 slots; with none free the scripts run one after another. The clocks are read through SDK handles only during invocation; metadata never reads a clock. The custom getrandom
 backend holds the random handle only while `python.eval` or `python.sqlite-eval` runs and has no fallback source. The
 RustPython hash seed remains fixed independently.
+
+## Artifact measurements
 
 | Historical v0.8.0 combined shared-build artifact (before default-off SQL) | Value |
 |---|---:|
