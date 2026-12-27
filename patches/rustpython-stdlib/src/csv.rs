@@ -8,7 +8,7 @@ mod _csv {
         VirtualMachine,
         builtins::{PyBaseExceptionRef, PyInt, PyNone, PyStr, PyType, PyTypeRef, PyUtf8StrRef},
         function::{ArgIterable, ArgumentError, FromArgs, FuncArgs, OptionalArg},
-        protocol::{PyIter, PyIterReturn},
+        protocol::{PyIter, PyIterReturn, PyNumber},
         types::{Constructor, IterNext, Iterable, SelfIter},
     };
     use alloc::fmt;
@@ -370,7 +370,6 @@ mod _csv {
     fn reader(
         iter: PyIter,
         options: FormatOptions,
-        // TODO: handle quote style, etc
         _rest: FuncArgs,
         vm: &VirtualMachine,
     ) -> PyResult<Reader> {
@@ -385,7 +384,6 @@ mod _csv {
     fn writer(
         file: PyObjectRef,
         options: FormatOptions,
-        // TODO: handle quote style, etc
         _rest: FuncArgs,
         vm: &VirtualMachine,
     ) -> PyResult<Writer> {
@@ -399,18 +397,8 @@ mod _csv {
 
         Ok(Writer {
             write,
-            state: PyMutex::new(WriteState {
-                buffer: vec![0; 1024],
-                writer: options.to_writer(),
-            }),
             dialect: options.result(vm)?,
         })
-    }
-
-    #[inline]
-    fn resize_buf<T: num_traits::PrimInt>(buf: &mut Vec<T>) {
-        let new_size = buf.len() * 2;
-        buf.resize(new_size, T::zero());
     }
 
     #[repr(i32)]
@@ -422,18 +410,6 @@ mod _csv {
         None = 3,
         Strings = 4,
         Notnull = 5,
-    }
-    impl From<QuoteStyle> for csv_core::QuoteStyle {
-        fn from(val: QuoteStyle) -> Self {
-            match val {
-                QuoteStyle::Minimal => Self::Always,
-                QuoteStyle::All => Self::Always,
-                QuoteStyle::Nonnumeric => Self::NonNumeric,
-                QuoteStyle::None => Self::Never,
-                QuoteStyle::Strings => todo!(),
-                QuoteStyle::Notnull => todo!(),
-            }
-        }
     }
     impl TryFromObject for QuoteStyle {
         fn try_from_object(vm: &VirtualMachine, obj: PyObjectRef) -> PyResult<Self> {
@@ -704,60 +680,6 @@ mod _csv {
                 }
             }
         }
-        fn to_writer(&self) -> csv_core::Writer {
-            let mut builder = csv_core::WriterBuilder::new();
-            let mut writer = match &self.dialect {
-                DialectItem::Str(name) => {
-                    let g = GLOBAL_HASHMAP.lock();
-                    if let Some(dialect) = g.get(name) {
-                        let mut builder = builder
-                            .delimiter(dialect.delimiter)
-                            .double_quote(dialect.doublequote)
-                            .terminator(dialect.lineterminator);
-                        if let Some(t) = dialect.quotechar {
-                            builder = builder.quote(t);
-                        }
-                        builder
-
-                        // RustPython todo
-                        // todo! Perfecting the remaining attributes.
-                    } else {
-                        &mut builder
-                    }
-                }
-                DialectItem::Obj(obj) => {
-                    let mut builder = builder
-                        .delimiter(obj.delimiter)
-                        .double_quote(obj.doublequote)
-                        .terminator(obj.lineterminator);
-                    if let Some(t) = obj.quotechar {
-                        builder = builder.quote(t);
-                    }
-                    builder
-                }
-                _ => &mut builder,
-            };
-            if let Some(t) = self.delimiter {
-                writer = writer.delimiter(t);
-            }
-            if let Some(Some(quote)) = self.quotechar {
-                writer = writer.quote(quote);
-            }
-            if let Some(t) = self.doublequote {
-                writer = writer.double_quote(t);
-            }
-            writer = match self.lineterminator {
-                Some(u) => writer.terminator(u),
-                None => writer.terminator(Terminator::CRLF),
-            };
-            if let Some(Some(e)) = self.escapechar {
-                writer = writer.escape(e);
-            }
-            if let Some(e) = self.quoting {
-                writer = writer.quote_style(e.into());
-            }
-            writer.build()
-        }
     }
 
     // An iterator item ends a record only outside quotes and escaped newlines.
@@ -772,7 +694,15 @@ mod _csv {
     }
 
     #[derive(Default)]
+    enum FieldStart {
+        #[default]
+        Unquoted,
+        Quoted,
+    }
+
+    #[derive(Default)]
     struct Field {
+        start: FieldStart,
         text: Wtf8Buf,
         length: isize,
     }
@@ -790,14 +720,19 @@ mod _csv {
             Ok(())
         }
 
-        fn finish(self, quoting: QuoteStyle, vm: &VirtualMachine) -> PyObjectRef {
-            if matches!(quoting, QuoteStyle::Nonnumeric)
-                && let Ok(s) = self.text.as_str()
-                && let Ok(n) = s.trim_matches(' ').parse::<i64>()
-            {
-                return vm.ctx.new_int(n).into();
+        fn finish(self, quoting: QuoteStyle, vm: &VirtualMachine) -> PyResult {
+            match (self.start, quoting, self.text.is_empty()) {
+                (FieldStart::Unquoted, QuoteStyle::Strings | QuoteStyle::Notnull, true) => {
+                    Ok(vm.ctx.none())
+                }
+                (FieldStart::Unquoted, QuoteStyle::Nonnumeric | QuoteStyle::Strings, false) => vm
+                    .ctx
+                    .types
+                    .float_type
+                    .as_object()
+                    .call((vm.ctx.new_str(self.text),), vm),
+                _ => Ok(vm.ctx.new_str(self.text).into()),
             }
-            vm.ctx.new_str(self.text).into()
         }
     }
 
@@ -868,7 +803,10 @@ mod _csv {
                 let mut chars = line.as_wtf8().code_points();
                 while let Some(c) = chars.next() {
                     state = match (state, c.to_char()) {
-                        (Start, Some(ch)) if Some(ch) == quote => Quoted,
+                        (Start, Some(ch)) if Some(ch) == quote => {
+                            field.start = FieldStart::Quoted;
+                            Quoted
+                        }
                         (AfterQuote(q), Some(ch)) if ch == q => {
                             field.push(c, limit, vm)?;
                             Quoted
@@ -909,7 +847,7 @@ mod _csv {
                         }
                         (Start, Some(' ')) if dialect.skipinitialspace => Start,
                         (_, Some(ch)) if ch == delimiter => {
-                            row.push(field.finish(dialect.quoting, vm));
+                            row.push(field.finish(dialect.quoting, vm)?);
                             field = Field::default();
                             Start
                         }
@@ -931,22 +869,36 @@ mod _csv {
                     _ => break,
                 }
             }
-            row.push(field.finish(dialect.quoting, vm));
+            row.push(field.finish(dialect.quoting, vm)?);
             Ok(PyIterReturn::Return(vm.ctx.new_list(row).into()))
         }
     }
 
-    struct WriteState {
-        buffer: Vec<u8>,
-        writer: csv_core::Writer,
+    enum FieldQuoting {
+        Never,
+        Minimal,
+        Always,
+    }
+
+    impl QuoteStyle {
+        fn for_field(self, item: &PyObject, vm: &VirtualMachine) -> FieldQuoting {
+            match self {
+                Self::None => FieldQuoting::Never,
+                Self::Strings | Self::Notnull if vm.is_none(item) => FieldQuoting::Never,
+                Self::All | Self::Notnull => FieldQuoting::Always,
+                Self::Nonnumeric if !PyNumber::check(item) => FieldQuoting::Always,
+                Self::Strings if item.fast_isinstance(vm.ctx.types.str_type) => {
+                    FieldQuoting::Always
+                }
+                Self::Minimal | Self::Nonnumeric | Self::Strings => FieldQuoting::Minimal,
+            }
+        }
     }
 
     #[pyclass(no_attr, module = "_csv", name = "writer", traverse)]
     #[derive(PyPayload)]
     pub(super) struct Writer {
         write: PyObjectRef,
-        #[pytraverse(skip)]
-        state: PyMutex<WriteState>,
         #[pytraverse(skip)]
         dialect: PyDialect,
     }
@@ -957,56 +909,90 @@ mod _csv {
         }
     }
 
+    #[pyclass(flags(DISALLOW_INSTANTIATION))]
     impl Writer {
-        // csv-core's Never mode emits special characters verbatim. Escape them
-        // ourselves and call write only once the entire row is representable.
-        fn write_unquoted(&self, row: ArgIterable, vm: &VirtualMachine) -> PyResult {
+        #[pygetset(name = "dialect")]
+        const fn get_dialect(&self, _vm: &VirtualMachine) -> PyDialect {
+            self.dialect
+        }
+
+        #[pymethod]
+        fn writerow(&self, row: PyObjectRef, vm: &VirtualMachine) -> PyResult {
+            let row = ArgIterable::try_from_object(vm, row.clone()).map_err(|_e| {
+                new_csv_error(vm, format!("\'{}\' object is not iterable", row.class()))
+            })?;
             let dialect = self.dialect;
             let separator = char::from(dialect.delimiter);
             let ending = match dialect.lineterminator {
                 Terminator::Any(c) => Some(char::from(c)),
                 _ => None,
             };
+            let quote = dialect.quotechar.map(char::from);
+            let escape = dialect.escapechar.map(char::from);
+            let boundary = |ch| ch == separator || matches!(ch, '\r' | '\n') || Some(ch) == ending;
+
+            // Decide from the Python value before stringifying it. Buffer the whole
+            // record so a failed conversion or escape never writes a partial row.
             let mut record = Wtf8Buf::new();
-            let mut count = 0;
-            for item in row.iter(vm)? {
+            let mut fields = row.iter(vm)?.enumerate().peekable();
+            while let Some((index, item)) = fields.next() {
                 let item: PyObjectRef = item?;
-                if count > 0 {
+                if index > 0 {
                     record.push(CodePoint::from_char(separator));
                 }
-                count += 1;
-                let text = if vm.is_none(&item) {
-                    vm.ctx.new_str("")
-                } else {
-                    item.str(vm)?
+                let policy = dialect.quoting.for_field(&item, vm);
+                let text = match_class!(match item {
+                    s @ PyStr => s,
+                    PyNone => vm.ctx.new_str(""),
+                    obj => obj.str(vm)?,
+                });
+                let never_quote = matches!(policy, FieldQuoting::Never);
+                let quoted = match policy {
+                    FieldQuoting::Always => true,
+                    _ if text.as_bytes().is_empty() => {
+                        let reason = if separator == ' ' && dialect.skipinitialspace {
+                            Some(
+                                "empty field must be quoted if delimiter is a space and skipinitialspace is true",
+                            )
+                        } else if index == 0 && fields.peek().is_none() {
+                            Some("single empty field record must be quoted")
+                        } else {
+                            None
+                        };
+                        if never_quote && let Some(message) = reason {
+                            return Err(new_csv_error(vm, message));
+                        }
+                        reason.is_some()
+                    }
+                    FieldQuoting::Never => false,
+                    FieldQuoting::Minimal => text.as_bytes().iter().any(|&b| {
+                        boundary(char::from(b))
+                            || (dialect.doublequote && Some(b) == dialect.quotechar)
+                    }),
                 };
-                if separator == ' ' && dialect.skipinitialspace && text.as_bytes().is_empty() {
-                    return Err(new_csv_error(
-                        vm,
-                        "empty field must be quoted if delimiter is a space and skipinitialspace is true",
-                    ));
+                let wrap = quote.filter(|_| quoted).map(CodePoint::from_char);
+                if let Some(q) = wrap {
+                    record.push(q);
                 }
                 for c in text.as_wtf8().code_points() {
-                    if let Some(ch) = c.to_char()
-                        && (ch == separator
-                            || matches!(ch, '\r' | '\n')
-                            || Some(ch) == ending
-                            || Some(ch) == dialect.quotechar.map(char::from)
-                            || Some(ch) == dialect.escapechar.map(char::from))
-                    {
-                        let escape = dialect.escapechar.ok_or_else(|| {
-                            new_csv_error(vm, "need to escape, but no escapechar set")
-                        })?;
-                        record.push(CodePoint::from_char(char::from(escape)));
+                    if let Some(ch) = c.to_char() {
+                        if Some(ch) == quote && !never_quote && dialect.doublequote {
+                            record.push(c);
+                        } else if Some(ch) == escape
+                            || Some(ch) == quote
+                            || (never_quote && boundary(ch))
+                        {
+                            let escape = escape.ok_or_else(|| {
+                                new_csv_error(vm, "need to escape, but no escapechar set")
+                            })?;
+                            record.push(CodePoint::from_char(escape));
+                        }
                     }
                     record.push(c);
                 }
-            }
-            if count == 1 && record.is_empty() {
-                return Err(new_csv_error(
-                    vm,
-                    "single empty field record must be quoted",
-                ));
+                if let Some(q) = wrap {
+                    record.push(q);
+                }
             }
             if let Some(end) = ending {
                 record.push(CodePoint::from_char(end));
@@ -1014,75 +1000,6 @@ mod _csv {
                 record.push_str("\r\n");
             }
             self.write.call((vm.ctx.new_str(record),), vm)
-        }
-    }
-
-    #[pyclass(flags(DISALLOW_INSTANTIATION))]
-    impl Writer {
-        #[pygetset(name = "dialect")]
-        const fn get_dialect(&self, _vm: &VirtualMachine) -> PyDialect {
-            self.dialect
-        }
-        #[pymethod]
-        fn writerow(&self, row: PyObjectRef, vm: &VirtualMachine) -> PyResult {
-            let row = ArgIterable::try_from_object(vm, row.clone()).map_err(|_e| {
-                new_csv_error(vm, format!("\'{}\' object is not iterable", row.class()))
-            })?;
-            if matches!(self.dialect.quoting, QuoteStyle::None) {
-                return self.write_unquoted(row, vm);
-            }
-            let mut state = self.state.lock();
-            let WriteState { buffer, writer } = &mut *state;
-
-            let mut buffer_offset = 0;
-
-            macro_rules! handle_res {
-                ($x:expr) => {{
-                    let (res, n_written) = $x;
-                    buffer_offset += n_written;
-                    match res {
-                        csv_core::WriteResult::InputEmpty => break,
-                        csv_core::WriteResult::OutputFull => resize_buf(buffer),
-                    }
-                }};
-            }
-
-            let mut first_flag = true;
-            for field in row.iter(vm)? {
-                let field: PyObjectRef = field?;
-                let stringified;
-                let data: &[u8] = match_class!(match field {
-                    ref s @ PyStr => s.as_bytes(),
-                    crate::builtins::PyNone => b"",
-                    ref obj => {
-                        stringified = obj.str(vm)?;
-                        stringified.as_bytes()
-                    }
-                });
-                let mut input_offset = 0;
-                if first_flag {
-                    first_flag = false;
-                } else {
-                    loop {
-                        handle_res!(writer.delimiter(&mut buffer[buffer_offset..]));
-                    }
-                }
-
-                loop {
-                    let (res, n_read, n_written) =
-                        writer.field(&data[input_offset..], &mut buffer[buffer_offset..]);
-                    input_offset += n_read;
-                    handle_res!((res, n_written));
-                }
-            }
-
-            loop {
-                handle_res!(writer.terminator(&mut buffer[buffer_offset..]));
-            }
-            let s = core::str::from_utf8(&buffer[..buffer_offset])
-                .map_err(|_| vm.new_unicode_decode_error("csv not utf8"))?;
-
-            self.write.call((s,), vm)
         }
 
         #[pymethod]
