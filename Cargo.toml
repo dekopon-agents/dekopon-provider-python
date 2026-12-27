@@ -92,18 +92,18 @@ datafusion-session = { git = "https://github.com/dekopon-agents/datafusion.git",
 datafusion-sql = { git = "https://github.com/dekopon-agents/datafusion.git", rev = "a07792dfe6246662d8371fd72e513c0aa159f0e2" }
 # RustPython 0.5.0 with this provider's changes. `rustpython-pylib` stays on crates.io: the fork's
 # folder also holds Python's own test suite, which `freeze-stdlib` would compile into the component.
-rustpython-codegen = { git = "https://github.com/dekopon-agents/RustPython", rev = "1cc8c2d02c31b05e3c72b275e717bff0580f1270" }
-rustpython-common = { git = "https://github.com/dekopon-agents/RustPython", rev = "1cc8c2d02c31b05e3c72b275e717bff0580f1270" }
-rustpython-compiler = { git = "https://github.com/dekopon-agents/RustPython", rev = "1cc8c2d02c31b05e3c72b275e717bff0580f1270" }
-rustpython-compiler-core = { git = "https://github.com/dekopon-agents/RustPython", rev = "1cc8c2d02c31b05e3c72b275e717bff0580f1270" }
-rustpython-derive = { git = "https://github.com/dekopon-agents/RustPython", rev = "1cc8c2d02c31b05e3c72b275e717bff0580f1270" }
-rustpython-derive-impl = { git = "https://github.com/dekopon-agents/RustPython", rev = "1cc8c2d02c31b05e3c72b275e717bff0580f1270" }
-rustpython-doc = { git = "https://github.com/dekopon-agents/RustPython", rev = "1cc8c2d02c31b05e3c72b275e717bff0580f1270" }
-rustpython-literal = { git = "https://github.com/dekopon-agents/RustPython", rev = "1cc8c2d02c31b05e3c72b275e717bff0580f1270" }
-rustpython-sre_engine = { git = "https://github.com/dekopon-agents/RustPython", rev = "1cc8c2d02c31b05e3c72b275e717bff0580f1270" }
+rustpython-codegen = { git = "https://github.com/dekopon-agents/RustPython", rev = "32d6806e5c8852de9eead3aab4189af41977868f" }
+rustpython-common = { git = "https://github.com/dekopon-agents/RustPython", rev = "32d6806e5c8852de9eead3aab4189af41977868f" }
+rustpython-compiler = { git = "https://github.com/dekopon-agents/RustPython", rev = "32d6806e5c8852de9eead3aab4189af41977868f" }
+rustpython-compiler-core = { git = "https://github.com/dekopon-agents/RustPython", rev = "32d6806e5c8852de9eead3aab4189af41977868f" }
+rustpython-derive = { git = "https://github.com/dekopon-agents/RustPython", rev = "32d6806e5c8852de9eead3aab4189af41977868f" }
+rustpython-derive-impl = { git = "https://github.com/dekopon-agents/RustPython", rev = "32d6806e5c8852de9eead3aab4189af41977868f" }
+rustpython-doc = { git = "https://github.com/dekopon-agents/RustPython", rev = "32d6806e5c8852de9eead3aab4189af41977868f" }
+rustpython-literal = { git = "https://github.com/dekopon-agents/RustPython", rev = "32d6806e5c8852de9eead3aab4189af41977868f" }
+rustpython-sre_engine = { git = "https://github.com/dekopon-agents/RustPython", rev = "32d6806e5c8852de9eead3aab4189af41977868f" }
 rustpython-stdlib = { path = "patches/rustpython-stdlib" }
-rustpython-vm = { git = "https://github.com/dekopon-agents/RustPython", rev = "1cc8c2d02c31b05e3c72b275e717bff0580f1270" }
-rustpython-wtf8 = { git = "https://github.com/dekopon-agents/RustPython", rev = "1cc8c2d02c31b05e3c72b275e717bff0580f1270" }
+rustpython-vm = { git = "https://github.com/dekopon-agents/RustPython", rev = "32d6806e5c8852de9eead3aab4189af41977868f" }
+rustpython-wtf8 = { git = "https://github.com/dekopon-agents/RustPython", rev = "32d6806e5c8852de9eead3aab4189af41977868f" }
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
