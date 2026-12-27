@@ -101,7 +101,7 @@ and componentizes it. The shared workflow validates it.
 
 The interpreter is built from [`dekopon-agents/RustPython`](https://github.com/dekopon-agents/RustPython/tree/dekopon-0.5.0),
 a public fork of RustPython 0.5.0 under RustPython's MIT license, pinned by commit in `Cargo.toml`. The fork's
-[`DEKOPON.md`](https://github.com/dekopon-agents/RustPython/blob/1cc8c2d02c31b05e3c72b275e717bff0580f1270/DEKOPON.md)
+[`DEKOPON.md`](https://github.com/dekopon-agents/RustPython/blob/32d6806e5c8852de9eead3aab4189af41977868f/DEKOPON.md)
 lists every change:
 
 - `rustpython-derive-impl` sorts `py_freeze!` module traversal and every map/set-backed macro token emission instead of
@@ -112,11 +112,12 @@ lists every change:
   `type.__subclasses__`, which the sandbox removes, so `isinstance`/`issubclass` against `collections.abc` and `numbers` ABCs
   keeps working without exposing that traversal to scripts.
 - `rustpython-vm` counts references in 29 bits instead of 15 and raises `MemoryError` before an allocation fails.
+- String precision and `zfill` count characters. With no separator, `split` and `rsplit` recognize all Python whitespace.
 
 The other RustPython packages come from elsewhere. `rustpython-ruff_*` are on crates.io, as the fork's own manifest has them.
 `rustpython-pylib` stays on crates.io, because a build from the fork's folder would freeze Python's own test suite into the
 component. `rustpython-stdlib` is a copy in `patches/`, because the fork does not have its fixes yet: it reads JSON numbers by
-JSON's grammar and escapes every control character correctly
+JSON's grammar, escapes every control character correctly, reads quoted CSV fields across lines and checks CSV escapes
 ([its notes](patches/rustpython-stdlib/README.dekopon.md)).
 
 To move to another commit of the fork, change every `rev` for it in `Cargo.toml` together, then run `cargo check` to update

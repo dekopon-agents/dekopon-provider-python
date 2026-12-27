@@ -259,3 +259,152 @@ fn component_has_exact_toolkit_authority() {
     conformance::<PythonProvider>(component())
         .expect("typed declaration matches decoded imports and manifest");
 }
+
+fn cpython(script: &str) -> Value {
+    let output = std::process::Command::new("python3")
+        .args(["-I", "-c", script])
+        .output()
+        .expect("run CPython");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).expect("CPython JSON response")
+}
+
+fn compare_with_cpython(script: &str) {
+    let expected = cpython(script);
+    let actual = eval(script);
+    let expected = expected.as_array().expect("CPython results");
+    let actual = actual.as_array().expect("component results");
+    assert_eq!(actual.len(), expected.len());
+    for (index, (got, want)) in actual.iter().zip(expected).enumerate() {
+        assert_eq!(got, want, "case {index}");
+    }
+}
+
+#[test]
+fn csv_random_tables_match_cpython() {
+    // Keep the seed and stride of the original seven-dialect sample. Its
+    // default group has 76 tables with embedded newlines and four without.
+    let tables = cpython(
+        r#"import json, random
+rng = random.Random(7)
+alphabet = ['a', 'b', ' ', ',', '"', '\n', '\t', ';', '1', 'é', "'", '\r\n', '']
+def cell():
+    return ''.join(rng.choice(alphabet) for _ in range(rng.randint(0, 4)))
+tables = [[[cell() for _ in range(3)] for _ in range(3)] for _ in range(560)]
+print(json.dumps([tables[i::7] for i in range(4)]))"#,
+    );
+    for (index, options) in [
+        "{}",
+        r"{'delimiter':'\t'}",
+        "{'delimiter':';'}",
+        "{'skipinitialspace':True}",
+    ]
+    .iter()
+    .enumerate()
+    {
+        compare_with_cpython(&format!(
+            r#"import csv, io, json
+options = {options}
+results = []
+for table in {}:
+    stream = io.StringIO(newline='')
+    csv.writer(stream, **options).writerows(table)
+    text = stream.getvalue()
+    reader = csv.reader(io.StringIO(text, newline=''), **options)
+    results.append([text, list(reader), reader.line_num])
+print(json.dumps(results))"#,
+            tables[index]
+        ));
+    }
+}
+
+#[test]
+fn csv_record_boundaries_and_errors_match_cpython() {
+    compare_with_cpython(
+        r#"import csv, json
+results = []
+def read(lines, **options):
+    reader = csv.reader(lines, **options)
+    while True:
+        try:
+            row = next(reader)
+        except StopIteration:
+            break
+        except csv.Error as error:
+            row = str(error)
+        results.append([row, reader.line_num])
+read(['', '\r\n', '  ,  "  é,  x ""y""\r\n', '\n', '  z ",  a  ,   '], skipinitialspace=True)
+read(['"no', 'newline",end', 'a"b', '"unclosed\n'])
+read(['"bad"x', 'next', '"open\n', 'still open'], strict=True)
+read(['"a\nb",c\n', 'bad\nrow', 'ok'])
+read(['"a\n', 'b",c'], quoting=csv.QUOTE_NONE)
+read(['"a\\"\n', 'b",x', 'one\\\n', 'two\n'], escapechar='\\')
+read(["  ' a;  b\n", "c ';  d  "], quotechar="'", delimiter=';', skipinitialspace=True)
+read(['"a\n', 'b",c'], quotechar=None)
+read(['"' + 'é' * 1100 + '\n', '🚀"' + ',x' * 20])
+csv.field_size_limit(3)
+read(['"é\n', '🚀"', '"ab\n', 'cd"', 'ok'])
+print(json.dumps(results))"#,
+    );
+}
+
+#[test]
+fn csv_unescapable_fields_match_cpython() {
+    compare_with_cpython(
+        r#"import csv, io, json
+results = []
+escaped = csv.writer(io.StringIO(), escapechar='\\').dialect
+for options in [{}, {'delimiter':';', 'lineterminator':'!'}, {'quotechar':None},
+                {'escapechar':'\\'}, {'delimiter':' ', 'skipinitialspace':True},
+                {'dialect':escaped, 'escapechar':None, 'lineterminator':'\r\n'}]:
+    stream = io.StringIO(newline='')
+    writer = csv.writer(stream, quoting=csv.QUOTE_NONE, **options)
+    for value in [',', ';', '!', '"', '\n', '\r', 'a\\b', 'é', None]:
+        try:
+            writer.writerow(['first', value])
+        except csv.Error as error:
+            results.append(str(error))
+    try:
+        writer.writerow([''])
+    except csv.Error as error:
+        results.append(str(error))
+    writer.writerow(['ok', 'end'])
+    results.append(stream.getvalue())
+print(json.dumps(results))"#,
+    );
+}
+
+#[test]
+fn unicode_precision_and_padding_match_cpython() {
+    compare_with_cpython(
+        r#"import json
+texts = ['é', 'e\u0301', 'a\u200fb', 'a\u202eb', '👩\u200d💻', '🙂', '🇳🇴',
+         'a\xa0b', 'a\u2028b', 'a\x85b', 'a\u3000b', '\ufeffa', '\ufffd', '日本', 'İi', 'ß',
+         'naïve café', 'Ship it 🚀 now', '日本語', '+é', '-🚀']
+results = []
+for t in texts:
+    for n in range(max(11, len(t) + 2)):
+        results.append([f"{t:.{n}}", "{:.{}}".format(t, n), t.zfill(n)])
+print(json.dumps(results))"#,
+    );
+}
+
+#[test]
+fn every_python_whitespace_splits_in_both_directions() {
+    let spaces = cpython(
+        "import json, sys\nprint(json.dumps([i for i in range(sys.maxunicode + 1) if chr(i).isspace()]))",
+    );
+    compare_with_cpython(&format!(
+        r#"import json
+results = []
+for code in {spaces}:
+    space = chr(code)
+    t = space + 'a' + space * 2 + 'é' + space + 'b' + space
+    results.append([t.split(), t.rsplit(), t.split(None, 1), t.rsplit(None, 1)])
+print(json.dumps(results))"#
+    ));
+}

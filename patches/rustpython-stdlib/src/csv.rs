@@ -9,14 +9,16 @@ mod _csv {
         builtins::{PyBaseExceptionRef, PyInt, PyNone, PyStr, PyType, PyTypeRef, PyUtf8StrRef},
         function::{ArgIterable, ArgumentError, FromArgs, FuncArgs, OptionalArg},
         protocol::{PyIter, PyIterReturn},
-        raise_if_stop,
         types::{Constructor, IterNext, Iterable, SelfIter},
     };
     use alloc::fmt;
     use csv_core::Terminator;
     use itertools::{self, Itertools};
     use parking_lot::Mutex;
-    use rustpython_common::{lock::LazyLock, wtf8::Wtf8Buf};
+    use rustpython_common::{
+        lock::LazyLock,
+        wtf8::{CodePoint, Wtf8Buf},
+    };
     use rustpython_vm::{match_class, sliceable::SliceableSequenceOp};
     use std::collections::HashMap;
 
@@ -374,14 +376,7 @@ mod _csv {
     ) -> PyResult<Reader> {
         Ok(Reader {
             iter,
-            state: PyMutex::new(ReadState {
-                buffer: vec![0; 1024],
-                output_ends: vec![0; 16],
-                reader: options.to_reader(),
-                skipinitialspace: options.get_skipinitialspace(),
-                delimiter: options.get_delimiter(),
-                line_num: 0,
-            }),
+            line_num: PyMutex::new(0),
             dialect: options.result(vm)?,
         })
     }
@@ -485,7 +480,7 @@ mod _csv {
         dialect: DialectItem,
         delimiter: Option<u8>,
         quotechar: Option<Option<u8>>,
-        escapechar: Option<u8>,
+        escapechar: Option<Option<u8>>,
         doublequote: Option<bool>,
         skipinitialspace: Option<bool>,
         lineterminator: Option<csv_core::Terminator>,
@@ -578,26 +573,26 @@ mod _csv {
             }
 
             if let Some(escapechar) = args.kwargs.swap_remove("escapechar") {
-                res.escapechar = match_class!(match escapechar {
+                res.escapechar = Some(match_class!(match escapechar {
                     s @ PyStr =>
                         Some(s.as_bytes().iter().copied().exactly_one().map_err(|_| {
                             let msg = r#""escapechar" must be a 1-character string"#;
                             vm.new_type_error(msg.to_owned())
                         })?),
                     _ => None,
-                })
+                }))
             };
             if let Some(lineterminator) = args.kwargs.swap_remove("lineterminator") {
-                res.lineterminator = Some(csv_core::Terminator::Any(
-                    lineterminator
-                        .try_to_value::<&str>(vm)?
-                        .bytes()
-                        .exactly_one()
-                        .map_err(|_| {
-                            let msg = r#""lineterminator" must be a 1-character string"#;
-                            vm.new_type_error(msg.to_owned())
-                        })?,
-                ))
+                res.lineterminator =
+                    Some(match lineterminator.try_to_value::<&str>(vm)?.as_bytes() {
+                        b"\r\n" => Terminator::CRLF,
+                        [byte] => Terminator::Any(*byte),
+                        _ => {
+                            return Err(vm
+                                .new_type_error("expected CRLF or a single-byte lineterminator")
+                                .into());
+                        }
+                    })
             };
             if let Some(doublequote) = args.kwargs.swap_remove("doublequote") {
                 res.doublequote = Some(doublequote.try_to_bool(vm).map_err(|_| {
@@ -632,12 +627,13 @@ mod _csv {
                         }
                     )?)),
                     PyNone => {
-                        if let Some(QuoteStyle::All) = res.quoting {
+                        if !matches!(res.quoting, None | Some(QuoteStyle::None)) {
                             let msg = "quotechar must be set if quoting enabled";
                             return Err(ArgumentError::Exception(
                                 vm.new_type_error(msg.to_owned()),
                             ));
                         }
+                        res.quoting = Some(QuoteStyle::None);
                         Some(None)
                     }
                     _o => {
@@ -678,20 +674,10 @@ mod _csv {
                 }};
             }
             check_and_fill!(res, delimiter);
-            // check_and_fill!(res, quotechar);
-            check_and_fill!(res, delimiter);
+            check_and_fill!(res, quotechar);
+            check_and_fill!(res, escapechar);
             check_and_fill!(res, doublequote);
             check_and_fill!(res, skipinitialspace);
-            if let Some(t) = self.escapechar {
-                res.escapechar = Some(t);
-            };
-            if let Some(t) = self.quotechar {
-                if let Some(u) = t {
-                    res.quotechar = Some(u);
-                } else {
-                    res.quotechar = None;
-                }
-            };
             check_and_fill!(res, quoting);
             check_and_fill!(res, lineterminator);
             check_and_fill!(res, strict);
@@ -717,122 +703,6 @@ mod _csv {
                     Ok(self.update_py_dialect(res))
                 }
             }
-        }
-        fn get_skipinitialspace(&self) -> bool {
-            let mut skipinitialspace = match &self.dialect {
-                DialectItem::Str(name) => {
-                    let g = GLOBAL_HASHMAP.lock();
-                    if let Some(dialect) = g.get(name) {
-                        dialect.skipinitialspace
-                        // RustPython todo
-                        // todo! Perfecting the remaining attributes.
-                    } else {
-                        false
-                    }
-                }
-                DialectItem::Obj(obj) => obj.skipinitialspace,
-                _ => false,
-            };
-            if let Some(attr) = self.skipinitialspace {
-                skipinitialspace = attr
-            }
-            skipinitialspace
-        }
-        fn get_delimiter(&self) -> u8 {
-            let mut delimiter = match &self.dialect {
-                DialectItem::Str(name) => {
-                    let g = GLOBAL_HASHMAP.lock();
-                    if let Some(dialect) = g.get(name) {
-                        dialect.delimiter
-                        // RustPython todo
-                        // todo! Perfecting the remaining attributes.
-                    } else {
-                        b','
-                    }
-                }
-                DialectItem::Obj(obj) => obj.delimiter,
-                _ => b',',
-            };
-            if let Some(attr) = self.delimiter {
-                delimiter = attr
-            }
-            delimiter
-        }
-        fn to_reader(&self) -> csv_core::Reader {
-            let mut builder = csv_core::ReaderBuilder::new();
-            let mut reader = match &self.dialect {
-                DialectItem::Str(name) => {
-                    let g = GLOBAL_HASHMAP.lock();
-                    if let Some(dialect) = g.get(name) {
-                        let mut builder = builder
-                            .delimiter(dialect.delimiter)
-                            .double_quote(dialect.doublequote);
-                        if let Some(t) = dialect.quotechar {
-                            builder = builder.quote(t);
-                        }
-                        builder
-                        // RustPython todo
-                        // todo! Perfecting the remaining attributes.
-                    } else {
-                        &mut builder
-                    }
-                }
-                DialectItem::Obj(obj) => {
-                    let mut builder = builder
-                        .delimiter(obj.delimiter)
-                        .double_quote(obj.doublequote);
-                    if let Some(t) = obj.quotechar {
-                        builder = builder.quote(t);
-                    }
-                    builder
-                }
-                _ => {
-                    let name = "excel";
-                    let g = GLOBAL_HASHMAP.lock();
-                    let dialect = g.get(name).unwrap();
-                    let mut builder = builder
-                        .delimiter(dialect.delimiter)
-                        .double_quote(dialect.doublequote);
-                    if let Some(quotechar) = dialect.quotechar {
-                        builder = builder.quote(quotechar);
-                    }
-                    builder
-                }
-            };
-
-            if let Some(t) = self.delimiter {
-                reader = reader.delimiter(t);
-            }
-            if let Some(t) = self.quotechar {
-                if let Some(u) = t {
-                    reader = reader.quote(u);
-                } else {
-                    reader = reader.quoting(false);
-                }
-            } else {
-                match self.quoting {
-                    Some(QuoteStyle::None) => {
-                        reader = reader.quoting(false);
-                    }
-                    // None => reader = reader.quoting(true),
-                    _ => reader = reader.quoting(true),
-                }
-            }
-
-            if let Some(t) = self.lineterminator {
-                reader = reader.terminator(t);
-            }
-            if let Some(t) = self.doublequote {
-                reader = reader.double_quote(t);
-            }
-            if self.escapechar.is_some() {
-                reader = reader.escape(self.escapechar);
-            }
-            reader = match self.lineterminator {
-                Some(u) => reader.terminator(u),
-                None => reader.terminator(Terminator::CRLF),
-            };
-            reader.build()
         }
         fn to_writer(&self) -> csv_core::Writer {
             let mut builder = csv_core::WriterBuilder::new();
@@ -870,12 +740,8 @@ mod _csv {
             if let Some(t) = self.delimiter {
                 writer = writer.delimiter(t);
             }
-            if let Some(t) = self.quotechar {
-                if let Some(u) = t {
-                    writer = writer.quote(u);
-                } else {
-                    todo!()
-                }
+            if let Some(Some(quote)) = self.quotechar {
+                writer = writer.quote(quote);
             }
             if let Some(t) = self.doublequote {
                 writer = writer.double_quote(t);
@@ -884,7 +750,7 @@ mod _csv {
                 Some(u) => writer.terminator(u),
                 None => writer.terminator(Terminator::CRLF),
             };
-            if let Some(e) = self.escapechar {
+            if let Some(Some(e)) = self.escapechar {
                 writer = writer.escape(e);
             }
             if let Some(e) = self.quoting {
@@ -894,13 +760,45 @@ mod _csv {
         }
     }
 
-    struct ReadState {
-        buffer: Vec<u8>,
-        output_ends: Vec<usize>,
-        reader: csv_core::Reader,
-        skipinitialspace: bool,
-        delimiter: u8,
-        line_num: u64,
+    // An iterator item ends a record only outside quotes and escaped newlines.
+    // Keep the in-progress record local to next() so an error discards just that row.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum FieldState {
+        Start,
+        Unquoted,
+        Quoted,
+        AfterQuote(char),
+        EscapedNewline,
+    }
+
+    #[derive(Default)]
+    struct Field {
+        text: Wtf8Buf,
+        length: isize,
+    }
+
+    impl Field {
+        fn push(&mut self, c: CodePoint, limit: isize, vm: &VirtualMachine) -> PyResult<()> {
+            if self.length >= limit {
+                return Err(new_csv_error(
+                    vm,
+                    format!("field larger than field limit ({limit})"),
+                ));
+            }
+            self.text.push(c);
+            self.length += 1;
+            Ok(())
+        }
+
+        fn finish(self, quoting: QuoteStyle, vm: &VirtualMachine) -> PyObjectRef {
+            if matches!(quoting, QuoteStyle::Nonnumeric)
+                && let Ok(s) = self.text.as_str()
+                && let Ok(n) = s.trim_matches(' ').parse::<i64>()
+            {
+                return vm.ctx.new_int(n).into();
+            }
+            vm.ctx.new_str(self.text).into()
+        }
     }
 
     #[pyclass(no_attr, module = "_csv", name = "reader", traverse)]
@@ -908,7 +806,7 @@ mod _csv {
     pub(super) struct Reader {
         iter: PyIter,
         #[pytraverse(skip)]
-        state: PyMutex<ReadState>,
+        line_num: PyMutex<u64>,
         #[pytraverse(skip)]
         dialect: PyDialect,
     }
@@ -923,7 +821,7 @@ mod _csv {
     impl Reader {
         #[pygetset]
         fn line_num(&self) -> u64 {
-            self.state.lock().line_num
+            *self.line_num.lock()
         }
         #[pygetset]
         const fn dialect(&self, _vm: &VirtualMachine) -> PyDialect {
@@ -933,119 +831,108 @@ mod _csv {
     impl SelfIter for Reader {}
     impl IterNext for Reader {
         fn next(zelf: &Py<Self>, vm: &VirtualMachine) -> PyResult<PyIterReturn> {
-            let string = raise_if_stop!(zelf.iter.next(vm)?);
-            let string = string.downcast::<PyStr>().map_err(|obj| {
-                new_csv_error(
-                    vm,
-                    format!(
-                "iterator should return strings, not {} (the file should be opened in text mode)",
-                obj.class().name()
-            ),
-                )
-            })?;
-            let input = string.as_bytes();
-            if input.is_empty() || input.starts_with(b"\n") {
-                return Ok(PyIterReturn::Return(vm.ctx.new_list(vec![]).into()));
-            }
-            let mut state = zelf.state.lock();
-            let ReadState {
-                buffer,
-                output_ends,
-                reader,
-                skipinitialspace,
-                delimiter,
-                line_num,
-            } = &mut *state;
+            use FieldState::*;
 
-            let mut input_offset = 0;
-            let mut output_offset = 0;
-            let mut output_ends_offset = 0;
-            let field_limit = GLOBAL_FIELD_LIMIT.lock().to_owned();
-            #[inline]
-            fn trim_spaces(input: &[u8]) -> &[u8] {
-                let trimmed_start = input.iter().position(|&x| x != b' ').unwrap_or(input.len());
-                let trimmed_end = input
-                    .iter()
-                    .rposition(|&x| x != b' ')
-                    .map(|i| i + 1)
-                    .unwrap_or(0);
-                &input[trimmed_start..trimmed_end]
-            }
-            let input = if *skipinitialspace {
-                let t = input.split(|x| x == delimiter);
-                t.map(|x| {
-                    let trimmed = trim_spaces(x);
-                    String::from_utf8(trimmed.to_vec()).unwrap()
-                })
-                .join(format!("{}", *delimiter as char).as_str())
-            } else {
-                String::from_utf8(input.to_vec()).unwrap()
-            };
-            loop {
-                let (res, n_read, n_written, n_ends) = reader.read_record(
-                    &input.as_bytes()[input_offset..],
-                    &mut buffer[output_offset..],
-                    &mut output_ends[output_ends_offset..],
-                );
-                input_offset += n_read;
-                output_offset += n_written;
-                output_ends_offset += n_ends;
-                match res {
-                    csv_core::ReadRecordResult::InputEmpty => {}
-                    csv_core::ReadRecordResult::OutputFull => resize_buf(buffer),
-                    csv_core::ReadRecordResult::OutputEndsFull => resize_buf(output_ends),
-                    csv_core::ReadRecordResult::Record => break,
-                    csv_core::ReadRecordResult::End => {
+            let dialect = zelf.dialect;
+            let delimiter = char::from(dialect.delimiter);
+            let quote = dialect
+                .quotechar
+                .filter(|_| !matches!(dialect.quoting, QuoteStyle::None))
+                .map(char::from);
+            let escape = dialect.escapechar.map(char::from);
+            let mut row = Vec::new();
+            let mut field = Field::default();
+            let mut state = Start;
+            'record: loop {
+                let line = match zelf.iter.next(vm)? {
+                    PyIterReturn::Return(line) => line,
+                    PyIterReturn::StopIteration(_) if state == Start => {
                         return Ok(PyIterReturn::StopIteration(None));
                     }
+                    PyIterReturn::StopIteration(_) if dialect.strict => {
+                        return Err(new_csv_error(vm, "unexpected end of data"));
+                    }
+                    PyIterReturn::StopIteration(_) => break,
+                };
+                let line = line.downcast::<PyStr>().map_err(|obj| {
+                    new_csv_error(vm, format!(
+                        "iterator should return strings, not {} (the file should be opened in text mode)",
+                        obj.class().name()
+                    ))
+                })?;
+                *zelf.line_num.lock() += 1;
+                if state == Start && line.as_bytes().iter().all(|c| matches!(c, b'\r' | b'\n')) {
+                    return Ok(PyIterReturn::Return(vm.ctx.new_list(row).into()));
+                }
+                let limit = *GLOBAL_FIELD_LIMIT.lock();
+                let mut chars = line.as_wtf8().code_points();
+                while let Some(c) = chars.next() {
+                    state = match (state, c.to_char()) {
+                        (Start, Some(ch)) if Some(ch) == quote => Quoted,
+                        (AfterQuote(q), Some(ch)) if ch == q => {
+                            field.push(c, limit, vm)?;
+                            Quoted
+                        }
+                        (Quoted, Some(ch)) if Some(ch) == quote => {
+                            if dialect.doublequote {
+                                AfterQuote(ch)
+                            } else {
+                                Unquoted
+                            }
+                        }
+                        (Start | Unquoted | Quoted | EscapedNewline, Some(ch))
+                            if Some(ch) == escape =>
+                        {
+                            let escaped =
+                                chars.next().unwrap_or_else(|| CodePoint::from_char('\n'));
+                            field.push(escaped, limit, vm)?;
+                            if state == Quoted {
+                                Quoted
+                            } else if matches!(escaped.to_char(), Some('\r' | '\n')) {
+                                EscapedNewline
+                            } else {
+                                Unquoted
+                            }
+                        }
+                        (Quoted, _) => {
+                            field.push(c, limit, vm)?;
+                            Quoted
+                        }
+                        (_, Some('\r' | '\n')) => {
+                            if !chars.all(|c| matches!(c.to_char(), Some('\r' | '\n'))) {
+                                return Err(new_csv_error(
+                                    vm,
+                                    "new-line character seen in unquoted field - do you need to open the file with newline=''?",
+                                ));
+                            }
+                            break 'record;
+                        }
+                        (Start, Some(' ')) if dialect.skipinitialspace => Start,
+                        (_, Some(ch)) if ch == delimiter => {
+                            row.push(field.finish(dialect.quoting, vm));
+                            field = Field::default();
+                            Start
+                        }
+                        (AfterQuote(q), _) if dialect.strict => {
+                            return Err(new_csv_error(
+                                vm,
+                                format!("'{delimiter}' expected after '{q}'"),
+                            ));
+                        }
+                        _ => {
+                            field.push(c, limit, vm)?;
+                            Unquoted
+                        }
+                    };
+                }
+                match state {
+                    Quoted => continue,
+                    EscapedNewline => state = Unquoted,
+                    _ => break,
                 }
             }
-            let rest = &input.as_bytes()[input_offset..];
-            if !rest.iter().all(|&c| matches!(c, b'\r' | b'\n')) {
-                return Err(new_csv_error(
-                    vm,
-                    "new-line character seen in unquoted field - \
-                    do you need to open the file in universal-newline mode?"
-                        .to_owned(),
-                ));
-            }
-
-            let mut prev_end = 0;
-            let out: Vec<PyObjectRef> = output_ends[..output_ends_offset]
-                .iter()
-                .map(|&end| {
-                    let range = prev_end..end;
-                    if range.len() > field_limit as usize {
-                        return Err(new_csv_error(vm, "filed too long to read".to_string()));
-                    }
-                    prev_end = end;
-                    let s = core::str::from_utf8(&buffer[range.clone()])
-                        // not sure if this is possible - the input was all strings
-                        .map_err(|_e| vm.new_unicode_decode_error("csv not utf8"))?;
-                    // Rustpython TODO!
-                    // Incomplete implementation
-                    if let QuoteStyle::Nonnumeric = zelf.dialect.quoting {
-                        if let Ok(t) =
-                            String::from_utf8(trim_spaces(&buffer[range.clone()]).to_vec())
-                                .unwrap()
-                                .parse::<i64>()
-                        {
-                            Ok(vm.ctx.new_int(t).into())
-                        } else {
-                            Ok(vm.ctx.new_str(s).into())
-                        }
-                    } else {
-                        Ok(vm.ctx.new_str(s).into())
-                    }
-                })
-                .collect::<Result<_, _>>()?;
-            // Removes the last null item before the line terminator, if there is a separator before the line terminator,
-            // todo!
-            // if out.last().unwrap().length(vm).unwrap() == 0 {
-            //     out.pop();
-            // }
-            *line_num += 1;
-            Ok(PyIterReturn::Return(vm.ctx.new_list(out).into()))
+            row.push(field.finish(dialect.quoting, vm));
+            Ok(PyIterReturn::Return(vm.ctx.new_list(row).into()))
         }
     }
 
@@ -1070,6 +957,66 @@ mod _csv {
         }
     }
 
+    impl Writer {
+        // csv-core's Never mode emits special characters verbatim. Escape them
+        // ourselves and call write only once the entire row is representable.
+        fn write_unquoted(&self, row: ArgIterable, vm: &VirtualMachine) -> PyResult {
+            let dialect = self.dialect;
+            let separator = char::from(dialect.delimiter);
+            let ending = match dialect.lineterminator {
+                Terminator::Any(c) => Some(char::from(c)),
+                _ => None,
+            };
+            let mut record = Wtf8Buf::new();
+            let mut count = 0;
+            for item in row.iter(vm)? {
+                let item: PyObjectRef = item?;
+                if count > 0 {
+                    record.push(CodePoint::from_char(separator));
+                }
+                count += 1;
+                let text = if vm.is_none(&item) {
+                    vm.ctx.new_str("")
+                } else {
+                    item.str(vm)?
+                };
+                if separator == ' ' && dialect.skipinitialspace && text.as_bytes().is_empty() {
+                    return Err(new_csv_error(
+                        vm,
+                        "empty field must be quoted if delimiter is a space and skipinitialspace is true",
+                    ));
+                }
+                for c in text.as_wtf8().code_points() {
+                    if let Some(ch) = c.to_char()
+                        && (ch == separator
+                            || matches!(ch, '\r' | '\n')
+                            || Some(ch) == ending
+                            || Some(ch) == dialect.quotechar.map(char::from)
+                            || Some(ch) == dialect.escapechar.map(char::from))
+                    {
+                        let escape = dialect.escapechar.ok_or_else(|| {
+                            new_csv_error(vm, "need to escape, but no escapechar set")
+                        })?;
+                        record.push(CodePoint::from_char(char::from(escape)));
+                    }
+                    record.push(c);
+                }
+            }
+            if count == 1 && record.is_empty() {
+                return Err(new_csv_error(
+                    vm,
+                    "single empty field record must be quoted",
+                ));
+            }
+            if let Some(end) = ending {
+                record.push(CodePoint::from_char(end));
+            } else {
+                record.push_str("\r\n");
+            }
+            self.write.call((vm.ctx.new_str(record),), vm)
+        }
+    }
+
     #[pyclass(flags(DISALLOW_INSTANTIATION))]
     impl Writer {
         #[pygetset(name = "dialect")]
@@ -1078,6 +1025,12 @@ mod _csv {
         }
         #[pymethod]
         fn writerow(&self, row: PyObjectRef, vm: &VirtualMachine) -> PyResult {
+            let row = ArgIterable::try_from_object(vm, row.clone()).map_err(|_e| {
+                new_csv_error(vm, format!("\'{}\' object is not iterable", row.class()))
+            })?;
+            if matches!(self.dialect.quoting, QuoteStyle::None) {
+                return self.write_unquoted(row, vm);
+            }
             let mut state = self.state.lock();
             let WriteState { buffer, writer } = &mut *state;
 
@@ -1094,9 +1047,6 @@ mod _csv {
                 }};
             }
 
-            let row = ArgIterable::try_from_object(vm, row.clone()).map_err(|_e| {
-                new_csv_error(vm, format!("\'{}\' object is not iterable", row.class()))
-            })?;
             let mut first_flag = true;
             for field in row.iter(vm)? {
                 let field: PyObjectRef = field?;

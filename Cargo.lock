@@ -5559,7 +5559,7 @@ dependencies = [
 [[package]]
 name = "rustpython-codegen"
 version = "0.5.0"
-source = "git+https://github.com/dekopon-agents/RustPython?rev=1cc8c2d02c31b05e3c72b275e717bff0580f1270#1cc8c2d02c31b05e3c72b275e717bff0580f1270"
+source = "git+https://github.com/dekopon-agents/RustPython?rev=32d6806e5c8852de9eead3aab4189af41977868f#32d6806e5c8852de9eead3aab4189af41977868f"
 dependencies = [
  "ahash",
  "bitflags 2.13.1",
@@ -5582,7 +5582,7 @@ dependencies = [
 [[package]]
 name = "rustpython-common"
 version = "0.5.0"
-source = "git+https://github.com/dekopon-agents/RustPython?rev=1cc8c2d02c31b05e3c72b275e717bff0580f1270#1cc8c2d02c31b05e3c72b275e717bff0580f1270"
+source = "git+https://github.com/dekopon-agents/RustPython?rev=32d6806e5c8852de9eead3aab4189af41977868f#32d6806e5c8852de9eead3aab4189af41977868f"
 dependencies = [
  "ascii",
  "bitflags 2.13.1",
@@ -5609,7 +5609,7 @@ dependencies = [
 [[package]]
 name = "rustpython-compiler"
 version = "0.5.0"
-source = "git+https://github.com/dekopon-agents/RustPython?rev=1cc8c2d02c31b05e3c72b275e717bff0580f1270#1cc8c2d02c31b05e3c72b275e717bff0580f1270"
+source = "git+https://github.com/dekopon-agents/RustPython?rev=32d6806e5c8852de9eead3aab4189af41977868f#32d6806e5c8852de9eead3aab4189af41977868f"
 dependencies = [
  "rustpython-codegen",
  "rustpython-compiler-core",
@@ -5623,7 +5623,7 @@ dependencies = [
 [[package]]
 name = "rustpython-compiler-core"
 version = "0.5.0"
-source = "git+https://github.com/dekopon-agents/RustPython?rev=1cc8c2d02c31b05e3c72b275e717bff0580f1270#1cc8c2d02c31b05e3c72b275e717bff0580f1270"
+source = "git+https://github.com/dekopon-agents/RustPython?rev=32d6806e5c8852de9eead3aab4189af41977868f#32d6806e5c8852de9eead3aab4189af41977868f"
 dependencies = [
  "bitflags 2.13.1",
  "bitflagset",
@@ -5638,7 +5638,7 @@ dependencies = [
 [[package]]
 name = "rustpython-derive"
 version = "0.5.0"
-source = "git+https://github.com/dekopon-agents/RustPython?rev=1cc8c2d02c31b05e3c72b275e717bff0580f1270#1cc8c2d02c31b05e3c72b275e717bff0580f1270"
+source = "git+https://github.com/dekopon-agents/RustPython?rev=32d6806e5c8852de9eead3aab4189af41977868f#32d6806e5c8852de9eead3aab4189af41977868f"
 dependencies = [
  "rustpython-compiler",
  "rustpython-derive-impl",
@@ -5648,7 +5648,7 @@ dependencies = [
 [[package]]
 name = "rustpython-derive-impl"
 version = "0.5.0"
-source = "git+https://github.com/dekopon-agents/RustPython?rev=1cc8c2d02c31b05e3c72b275e717bff0580f1270#1cc8c2d02c31b05e3c72b275e717bff0580f1270"
+source = "git+https://github.com/dekopon-agents/RustPython?rev=32d6806e5c8852de9eead3aab4189af41977868f#32d6806e5c8852de9eead3aab4189af41977868f"
 dependencies = [
  "itertools 0.14.0",
  "maplit",
@@ -5664,7 +5664,7 @@ dependencies = [
 [[package]]
 name = "rustpython-doc"
 version = "0.5.0"
-source = "git+https://github.com/dekopon-agents/RustPython?rev=1cc8c2d02c31b05e3c72b275e717bff0580f1270#1cc8c2d02c31b05e3c72b275e717bff0580f1270"
+source = "git+https://github.com/dekopon-agents/RustPython?rev=32d6806e5c8852de9eead3aab4189af41977868f#32d6806e5c8852de9eead3aab4189af41977868f"
 dependencies = [
  "phf 0.13.1",
 ]
@@ -5672,7 +5672,7 @@ dependencies = [
 [[package]]
 name = "rustpython-literal"
 version = "0.5.0"
-source = "git+https://github.com/dekopon-agents/RustPython?rev=1cc8c2d02c31b05e3c72b275e717bff0580f1270#1cc8c2d02c31b05e3c72b275e717bff0580f1270"
+source = "git+https://github.com/dekopon-agents/RustPython?rev=32d6806e5c8852de9eead3aab4189af41977868f#32d6806e5c8852de9eead3aab4189af41977868f"
 dependencies = [
  "hexf-parse",
  "is-macro",
@@ -5767,7 +5767,7 @@ dependencies = [
 [[package]]
 name = "rustpython-sre_engine"
 version = "0.5.0"
-source = "git+https://github.com/dekopon-agents/RustPython?rev=1cc8c2d02c31b05e3c72b275e717bff0580f1270#1cc8c2d02c31b05e3c72b275e717bff0580f1270"
+source = "git+https://github.com/dekopon-agents/RustPython?rev=32d6806e5c8852de9eead3aab4189af41977868f#32d6806e5c8852de9eead3aab4189af41977868f"
 dependencies = [
  "bitflags 2.13.1",
  "num_enum",
@@ -5853,7 +5853,7 @@ dependencies = [
 [[package]]
 name = "rustpython-vm"
 version = "0.5.0"
-source = "git+https://github.com/dekopon-agents/RustPython?rev=1cc8c2d02c31b05e3c72b275e717bff0580f1270#1cc8c2d02c31b05e3c72b275e717bff0580f1270"
+source = "git+https://github.com/dekopon-agents/RustPython?rev=32d6806e5c8852de9eead3aab4189af41977868f#32d6806e5c8852de9eead3aab4189af41977868f"
 dependencies = [
  "ahash",
  "ascii",
@@ -5923,7 +5923,7 @@ dependencies = [
 [[package]]
 name = "rustpython-wtf8"
 version = "0.5.0"
-source = "git+https://github.com/dekopon-agents/RustPython?rev=1cc8c2d02c31b05e3c72b275e717bff0580f1270#1cc8c2d02c31b05e3c72b275e717bff0580f1270"
+source = "git+https://github.com/dekopon-agents/RustPython?rev=32d6806e5c8852de9eead3aab4189af41977868f#32d6806e5c8852de9eead3aab4189af41977868f"
 dependencies = [
  "ascii",
  "bstr",
