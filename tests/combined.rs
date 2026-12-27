@@ -323,6 +323,96 @@ print(json.dumps(results))"#,
 }
 
 #[test]
+fn csv_nonnumeric_fields_match_cpython() {
+    compare_with_cpython(
+        r#"import csv, json
+lines = ['"001",2.5,7', '"two\n', 'lines",,"3.50"', 'bad,1', '1,bad', '2,""']
+reader = csv.reader(lines, quoting=csv.QUOTE_NONNUMERIC)
+results = []
+while True:
+    try:
+        row = next(reader)
+    except StopIteration:
+        break
+    except ValueError as error:
+        results.append(type(error).__name__)
+    else:
+        results.append([[type(x).__name__, x] for x in row])
+print(json.dumps(results))"#,
+    );
+}
+
+// Only CPython produces the input bytes for the reader comparison.
+fn csv_quoting_cases() -> Value {
+    cpython(
+        r#"import csv, io, json, sys
+rows = [['001', 2.5, 7, None, ''], [], [''], ['a', 'b,c']]
+cases = {}
+for mode in ['default', 'QUOTE_MINIMAL', 'QUOTE_NONNUMERIC', 'QUOTE_ALL', 'QUOTE_STRINGS', 'QUOTE_NOTNULL']:
+    # CPython 3.15 fixtures for interpreters without the newer reader modes.
+    if sys.version_info < (3, 13) and mode == 'QUOTE_STRINGS':
+        text = '"001",2.5,7,,""\r\n\r\n""\r\n"a","b,c"\r\n'
+        values = [['001', 2.5, 7.0, None, ''], [], [''], ['a', 'b,c']]
+    elif sys.version_info < (3, 13) and mode == 'QUOTE_NOTNULL':
+        text = '"001","2.5","7",,""\r\n\r\n""\r\n"a","b,c"\r\n'
+        values = [['001', '2.5', '7', None, ''], [], [''], ['a', 'b,c']]
+    else:
+        options = {} if mode == 'default' else {'quoting': getattr(csv, mode)}
+        stream = io.StringIO(newline='')
+        csv.writer(stream, **options).writerows(rows)
+        text = stream.getvalue()
+        stream.seek(0)
+        values = list(csv.reader(stream, **options))
+    cases[mode] = {'text': text, 'typed': [[[type(x).__name__, x] for x in row] for row in values]}
+print(json.dumps(cases))"#,
+    )
+}
+
+#[test]
+fn csv_quoting_reader_matches_cpython() {
+    for (mode, case) in csv_quoting_cases().as_object().unwrap() {
+        let actual = eval(&format!(
+            r#"import csv, io, json
+options = {{}} if '{mode}' == 'default' else {{'quoting': csv.{mode}}}
+rows = csv.reader(io.StringIO({}, newline=''), **options)
+print(json.dumps([[[type(x).__name__, x] for x in row] for row in rows]))"#,
+            case["text"]
+        ));
+        assert_eq!(actual, case["typed"], "{mode}");
+    }
+}
+
+#[test]
+fn csv_quoting_writer_matches_cpython() {
+    for (mode, case) in csv_quoting_cases().as_object().unwrap() {
+        let output = run(&format!(
+            r#"import csv, sys
+rows = [['001', 2.5, 7, None, ''], [], [''], ['a', 'b,c']]
+options = {{}} if '{mode}' == 'default' else {{'quoting': csv.{mode}}}
+for row in rows:
+    print('before writerow')
+    csv.writer(sys.stdout, **options).writerow(row)
+    print('after writerow')
+print('before writerows')
+csv.writer(sys.stdout, **options).writerows(rows)
+print('after writerows')"#
+        ));
+        assert_eq!(output.status, 0, "{mode}: {}", output.stderr);
+        let text = case["text"].as_str().unwrap();
+        let mut expected = String::new();
+        for row in text.split_inclusive('\n') {
+            expected.push_str(&format!("before writerow\n{row}after writerow\n"));
+        }
+        expected.push_str(&format!("before writerows\n{text}after writerows\n"));
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            expected,
+            "{mode}"
+        );
+    }
+}
+
+#[test]
 fn csv_record_boundaries_and_errors_match_cpython() {
     compare_with_cpython(
         r#"import csv, json
