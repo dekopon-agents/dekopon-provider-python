@@ -269,7 +269,7 @@ mod _csv {
     fn register_dialect(
         name: PyObjectRef,
         dialect: OptionalArg<PyObjectRef>,
-        opts: FormatOptions,
+        mut opts: FormatOptions,
         // TODO: handle quote style, etc
         mut _rest: FuncArgs,
         vm: &VirtualMachine,
@@ -278,12 +278,12 @@ mod _csv {
             .downcast::<PyStr>()
             .map_err(|_| vm.new_type_error("argument 0 must be a string"))?;
         let name: PyUtf8StrRef = name.try_into_utf8(vm)?;
-        let dialect = match dialect {
-            OptionalArg::Present(d) => PyDialect::try_from_object(vm, d)
-                .map_err(|_| vm.new_type_error("argument 1 must be a dialect object"))?,
-            OptionalArg::Missing => opts.result(vm)?,
-        };
-        let dialect = opts.update_py_dialect(dialect);
+        if let OptionalArg::Present(d) = dialect {
+            let base = PyDialect::try_from_object(vm, d)
+                .map_err(|_| vm.new_type_error("argument 1 must be a dialect object"))?;
+            opts.dialect = DialectItem::Obj(base);
+        }
+        let dialect = opts.result(vm)?;
         GLOBAL_HASHMAP
             .lock()
             .insert(name.as_str().to_owned(), dialect);
@@ -602,16 +602,7 @@ mod _csv {
                             vm.new_type_error(msg.to_owned())
                         }
                     )?)),
-                    PyNone => {
-                        if !matches!(res.quoting, None | Some(QuoteStyle::None)) {
-                            let msg = "quotechar must be set if quoting enabled";
-                            return Err(ArgumentError::Exception(
-                                vm.new_type_error(msg.to_owned()),
-                            ));
-                        }
-                        res.quoting = Some(QuoteStyle::None);
-                        Some(None)
-                    }
+                    PyNone => Some(None),
                     _o => {
                         let msg = r#"quotechar"#;
                         return Err(
@@ -660,25 +651,29 @@ mod _csv {
             res
         }
 
-        fn result(&self, vm: &VirtualMachine) -> PyResult<PyDialect> {
-            match &self.dialect {
+        fn result(mut self, vm: &VirtualMachine) -> PyResult<PyDialect> {
+            let dialect = match &self.dialect {
                 DialectItem::Str(name) => {
-                    let g = GLOBAL_HASHMAP.lock();
-                    if let Some(dialect) = g.get(name) {
-                        Ok(self.update_py_dialect(*dialect))
-                    } else {
-                        Err(new_csv_error(vm, format!("{name} is not registered.")))
-                    }
-                    // TODO
-                    // Maybe need to update the obj from HashMap
+                    let Some(base) = GLOBAL_HASHMAP.lock().get(name).copied() else {
+                        return Err(new_csv_error(vm, format!("{name} is not registered.")));
+                    };
+                    self.update_py_dialect(base)
                 }
-                DialectItem::Obj(o) => Ok(self.update_py_dialect(*o)),
+                DialectItem::Obj(o) => self.update_py_dialect(*o),
                 DialectItem::None => {
+                    // Without a dialect, quotechar=None defaults to QUOTE_NONE.
+                    if self.quotechar == Some(None) {
+                        self.quoting.get_or_insert(QuoteStyle::None);
+                    }
                     let g = GLOBAL_HASHMAP.lock();
                     let res = *g.get("excel").unwrap();
-                    Ok(self.update_py_dialect(res))
+                    self.update_py_dialect(res)
                 }
+            };
+            if dialect.quotechar.is_none() && !matches!(dialect.quoting, QuoteStyle::None) {
+                return Err(vm.new_type_error("quotechar must be set if quoting enabled"));
             }
+            Ok(dialect)
         }
     }
 
