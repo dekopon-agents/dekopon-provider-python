@@ -413,6 +413,41 @@ print('after writerows')"#
 }
 
 #[test]
+fn csv_quoting_dialect_overrides_match_cpython() {
+    compare_with_cpython(
+        r#"import csv, io, json
+class NoQuote(csv.excel):
+    quotechar = None
+
+csv.register_dialect('plain', quotechar=None, quoting=csv.QUOTE_NONE, escapechar='\\')
+minimal = {'quoting': csv.QUOTE_MINIMAL}
+quoted = {'quoting': csv.QUOTE_MINIMAL, 'quotechar': '"'}
+results = []
+def check_constructors(*args, **options):
+    for constructor in (csv.reader, csv.writer):
+        try:
+            constructor(io.StringIO(), *args, **options)
+        except TypeError:
+            results.append('TypeError')
+        else:
+            results.append('accepted')
+
+check_constructors(NoQuote)
+check_constructors(NoQuote, quotechar='"')
+check_constructors('excel', quotechar=None)
+check_constructors(quotechar=None, **minimal)
+for dialect in ('plain', csv.get_dialect('plain')):
+    check_constructors(dialect, **minimal)
+    for options, record in [({}, 'a,b\\,c\r\n'), (quoted, 'a,"b,c"\r\n')]:
+        stream = io.StringIO(newline='')
+        csv.writer(stream, dialect, **options).writerow(['a', 'b,c'])
+        results.append(stream.getvalue())
+        results.append(list(csv.reader([record], dialect, **options)))
+print(json.dumps(results))"#,
+    );
+}
+
+#[test]
 fn csv_record_boundaries_and_errors_match_cpython() {
     compare_with_cpython(
         r#"import csv, json
