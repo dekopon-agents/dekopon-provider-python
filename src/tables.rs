@@ -44,7 +44,7 @@ pub(crate) mod tables_module {
         let input =
             py_to_safe_json(&tables, vm).map_err(|e| vm.new_value_error(e.message().to_owned()))?;
         let result = run(sql.as_str(), &input).map_err(|e| vm.new_value_error(e))?;
-        Ok(safe_json_to_py(&result, vm))
+        safe_json_to_py(&result, vm)
     }
 }
 

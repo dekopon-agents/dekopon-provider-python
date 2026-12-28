@@ -1,22 +1,17 @@
 //! Low-fuel host traps before RustPython can execute; one compiled registry in this binary.
+mod common;
+use common::{TestResult, component};
 use dekopon_provider_sdk_testkit::{BrokerHostLimits, Harness};
 use dekopon_python_provider::PythonProvider;
 use serde_json::json;
-use std::path::PathBuf;
-
-fn component() -> PathBuf {
-    std::env::var_os("DEKOPON_PROVIDER_COMPONENT")
-        .expect("fresh component")
-        .into()
-}
 
 #[test]
-fn finite_host_fuel_traps_before_guest_can_catch_it() {
+fn finite_host_fuel_traps_before_guest_can_catch_it() -> TestResult<()> {
     let limits = BrokerHostLimits {
         fuel: 10_000_000,
         ..BrokerHostLimits::default()
     };
-    let error = Harness::<PythonProvider>::get(component())
+    let error = Harness::<PythonProvider>::get(component()?)
         .host_limits(limits)
         .call(
             "python.eval",
@@ -28,4 +23,5 @@ fn finite_host_fuel_traps_before_guest_can_catch_it() {
         "{error:?}"
     );
     assert_eq!(Harness::<PythonProvider>::compiled_identities(), 1);
+    Ok(())
 }

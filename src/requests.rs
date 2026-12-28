@@ -1,7 +1,7 @@
 //! Native buffered HTTP facade. Only the broker import supplies transport or authority.
 use rustpython_vm::{
     PyPayload, PyResult, VirtualMachine,
-    builtins::{PyBaseExceptionRef, PyTypeRef, PyUtf8StrRef},
+    builtins::{PyTypeRef, PyUtf8StrRef},
 };
 
 use dekopon_provider_sdk::provider::{Header, Http, Request};
@@ -100,11 +100,26 @@ impl<'de> Deserialize<'de> for ResponseJson {
 #[rustpython_vm::pymodule(name = "dekopon_requests")]
 pub(crate) mod requests_module {
     use super::*;
-    use rustpython_vm::{builtins::PyBytesRef, pyclass};
 
-    #[pyattr(name = "RequestException", once)]
-    fn error(vm: &VirtualMachine) -> PyTypeRef {
-        crate::exception::immutable_exception_type(
+    use crate::exception::{ExceptionClass, exception, immutable_exception_type};
+    use rustpython_vm::{
+        Py,
+        builtins::{PyBytesRef, PyModule},
+        pyclass,
+    };
+
+    fn module_exec(vm: &VirtualMachine, module: &Py<PyModule>) -> PyResult<()> {
+        __module_exec(vm, module);
+        module.set_attr("RequestException", error(vm)?, vm)?;
+        module.set_attr("HTTPError", http_error(vm)?, vm)?;
+        module.set_attr("JSONDecodeError", json_error(vm)?, vm)?;
+        Ok(())
+    }
+
+    fn error(vm: &VirtualMachine) -> PyResult<PyTypeRef> {
+        thread_local! { static CLASS: ExceptionClass = const { ExceptionClass::new() }; }
+        immutable_exception_type(
+            &CLASS,
             vm,
             "dekopon_requests",
             "RequestException",
@@ -112,18 +127,19 @@ pub(crate) mod requests_module {
         )
     }
 
-    #[pyattr(name = "HTTPError", once)]
-    fn http_error(vm: &VirtualMachine) -> PyTypeRef {
-        crate::exception::immutable_exception_type(vm, "dekopon_requests", "HTTPError", error(vm))
+    fn http_error(vm: &VirtualMachine) -> PyResult<PyTypeRef> {
+        thread_local! { static CLASS: ExceptionClass = const { ExceptionClass::new() }; }
+        immutable_exception_type(&CLASS, vm, "dekopon_requests", "HTTPError", error(vm)?)
     }
 
-    #[pyattr(name = "JSONDecodeError", once)]
-    fn json_error(vm: &VirtualMachine) -> PyTypeRef {
-        crate::exception::immutable_exception_type(
+    fn json_error(vm: &VirtualMachine) -> PyResult<PyTypeRef> {
+        thread_local! { static CLASS: ExceptionClass = const { ExceptionClass::new() }; }
+        immutable_exception_type(
+            &CLASS,
             vm,
             "dekopon_requests",
             "JSONDecodeError",
-            error(vm),
+            error(vm)?,
         )
     }
 
@@ -171,7 +187,7 @@ pub(crate) mod requests_module {
             })?;
             let ResponseJson(value) = serde_json::from_slice(&self.body)
                 .map_err(|_| exception(vm, json_error(vm), "invalid JSON response"))?;
-            let value = crate::value::safe_json_to_py(&value, vm);
+            let value = crate::value::safe_json_to_py(&value, vm)?;
             crate::value::py_to_safe_json(&value, vm)
                 .map_err(|_| exception(vm, json_error(vm), "JSON exceeds the safe-value limits"))?;
             Ok(value)
@@ -183,7 +199,7 @@ pub(crate) mod requests_module {
                 return Err(exception(
                     vm,
                     http_error(vm),
-                    &format!("HTTP status {}", self.status),
+                    format!("HTTP status {}", self.status),
                 ));
             }
             Ok(())
@@ -525,10 +541,6 @@ for name, call in [('RequestException', lambda: r.get('')),
             body: response.body,
         })
     }
-}
-
-fn exception(vm: &VirtualMachine, class: PyTypeRef, message: &str) -> PyBaseExceptionRef {
-    vm.new_exception_msg(class, message.to_owned().into())
 }
 
 // Preflight only, not a JSON parser: serde subsequently validates all grammar and UTF-8.

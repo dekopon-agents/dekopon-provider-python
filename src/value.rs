@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use num_traits::ToPrimitive;
 use rustpython_vm::{
-    AsObject, PyObjectRef, VirtualMachine,
+    AsObject, PyObjectRef, PyResult, VirtualMachine,
     builtins::{PyDict, PyFloat, PyInt, PyList, PyStr, PyTuple},
 };
 use serde_json::{Map, Number, Value};
@@ -211,8 +211,8 @@ fn py_to_json_inner(
     )))
 }
 
-pub(crate) fn safe_json_to_py(value: &Value, vm: &VirtualMachine) -> PyObjectRef {
-    match value {
+pub(crate) fn safe_json_to_py(value: &Value, vm: &VirtualMachine) -> PyResult {
+    Ok(match value {
         Value::Null => vm.ctx.none(),
         Value::Bool(value) => vm.ctx.new_bool(*value).into(),
         Value::Number(value) => {
@@ -222,7 +222,9 @@ pub(crate) fn safe_json_to_py(value: &Value, vm: &VirtualMachine) -> PyObjectRef
                 vm.ctx.new_int(integer).into()
             } else {
                 vm.ctx
-                    .new_float(value.as_f64().expect("JSON number is representable as f64"))
+                    .new_float(value.as_f64().ok_or_else(|| {
+                        vm.new_value_error("JSON number is not representable as f64")
+                    })?)
                     .into()
             }
         }
@@ -233,18 +235,17 @@ pub(crate) fn safe_json_to_py(value: &Value, vm: &VirtualMachine) -> PyObjectRef
                 values
                     .iter()
                     .map(|value| safe_json_to_py(value, vm))
-                    .collect(),
+                    .collect::<PyResult<Vec<_>>>()?,
             )
             .into(),
         Value::Object(values) => {
             let dict = vm.ctx.new_dict();
             for (key, value) in values {
-                dict.set_item(key.as_str(), safe_json_to_py(value, vm), vm)
-                    .expect("safe string dict key");
+                dict.set_item(key.as_str(), safe_json_to_py(value, vm)?, vm)?;
             }
             dict.into()
         }
-    }
+    })
 }
 
 pub(crate) fn safe_json_to_yaml(value: &Value) -> Yaml {

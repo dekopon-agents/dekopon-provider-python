@@ -1,26 +1,20 @@
 //! Real-component, authorized invocation and pure CLI proposal witnesses.
+mod common;
+use common::{TestResult, component};
 use dekopon_broker_host::{BrokerHostError, StorageRejection};
 use dekopon_provider_sdk::{CommandRunOutcome, provider};
 use dekopon_provider_sdk_testkit::HarnessError;
 use dekopon_provider_sdk_testkit::{Harness, Native, conformance};
 use dekopon_python_provider::PythonProvider;
 use serde_json::json;
-use std::path::PathBuf;
 
-fn component() -> PathBuf {
-    std::env::var_os("DEKOPON_PROVIDER_COMPONENT")
-        .expect("DEKOPON_PROVIDER_COMPONENT must point at freshly built component")
-        .into()
-}
-
-fn eval(script: &str) -> dekopon_provider_sdk_testkit::ComponentOutput {
-    Harness::<PythonProvider>::get(component())
-        .call("python.eval", json!({"script":script}))
-        .expect("component invocation")
+fn eval(script: &str) -> TestResult<dekopon_provider_sdk_testkit::ComponentOutput> {
+    Ok(Harness::<PythonProvider>::get(component()?)
+        .call("python.eval", json!({"script":script}))?)
 }
 
 #[test]
-fn prints_only_script_bytes_and_warns_only_for_a_silent_global_result() {
+fn prints_only_script_bytes_and_warns_only_for_a_silent_global_result() -> TestResult<()> {
     let hint = "nothing was printed; result is no longer returned, so use print(result)\n";
     for (script, stdout, stderr) in [
         ("print('a'); print('b')", "a\nb\n", ""),
@@ -34,16 +28,17 @@ fn prints_only_script_bytes_and_warns_only_for_a_silent_global_result() {
         ("result = 1; print('x')", "x\n", ""),
         ("result = object(); print('x')", "x\n", ""),
     ] {
-        let output = eval(script);
+        let output = eval(script)?;
         assert_eq!(output.status, 0, "{script}: {}", output.stderr);
         assert_eq!(output.stdout, stdout.as_bytes(), "{script}");
         assert_eq!(output.stderr, stderr, "{script}");
     }
+    Ok(())
 }
 
 #[test]
-fn printed_lines_remain_addressable_in_large_output() {
-    let output = eval("for n in range(1, 3001): print('number', n)");
+fn printed_lines_remain_addressable_in_large_output() -> TestResult<()> {
+    let output = eval("for n in range(1, 3001): print('number', n)")?;
     assert_eq!(output.status, 0, "{}", output.stderr);
     let text = std::str::from_utf8(&output.stdout).unwrap();
     assert_eq!(text.lines().count(), 3000);
@@ -53,20 +48,21 @@ fn printed_lines_remain_addressable_in_large_output() {
             .take(11)
             .eq((2000..=2010).map(|n| format!("number {n}")))
     );
+    Ok(())
 }
 
 #[test]
-fn exceptions_preserve_stdout_and_exit_one() {
+fn exceptions_preserve_stdout_and_exit_one() -> TestResult<()> {
     for (script, stdout) in [
         ("print('x'); raise ValueError('bad')", "x\n"),
         ("result = 1; raise ValueError('bad')", ""),
     ] {
-        let output = eval(script);
+        let output = eval(script)?;
         assert_eq!(output.status, 1);
         assert_eq!(output.stdout, stdout.as_bytes());
         assert_eq!(output.stderr, "ValueError: bad\n");
     }
-    let syntax = eval("if:");
+    let syntax = eval("if:")?;
     assert_eq!(syntax.status, 1);
     assert!(syntax.stdout.is_empty());
     assert!(
@@ -75,10 +71,11 @@ fn exceptions_preserve_stdout_and_exit_one() {
         syntax.stderr
     );
     assert_eq!(syntax.stderr.lines().count(), 1);
+    Ok(())
 }
 
 #[test]
-fn a_script_ends_with_the_status_and_streams_cpython_gives() {
+fn a_script_ends_with_the_status_and_streams_cpython_gives() -> TestResult<()> {
     // Each row is what `python3 -c` does, except that the SDK ends standard error with a newline
     // whenever the status is not 0.
     for (script, status, stdout, stderr) in [
@@ -166,18 +163,19 @@ fn a_script_ends_with_the_status_and_streams_cpython_gives() {
             "why",
         ),
     ] {
-        let output = eval(script);
+        let output = eval(script)?;
         assert_eq!(output.status, status, "{script}: {}", output.stderr);
         assert_eq!(output.stdout, stdout.as_bytes(), "{script}");
         assert_eq!(output.stderr, stderr, "{script}");
     }
+    Ok(())
 }
 
 #[test]
-fn sys_is_a_small_module_and_the_interpreters_own_stays_out_of_reach() {
+fn sys_is_a_small_module_and_the_interpreters_own_stays_out_of_reach() -> TestResult<()> {
     let output = eval(
         "import sys\nprint([name for name in dir(sys) if name[0] != '_'], sys.__name__)\nprint(sys.stdout.isatty(), sys.stderr.encoding, sys.stdout.flush())",
-    );
+    )?;
     assert_eq!(output.status, 0, "{}", output.stderr);
     assert_eq!(
         std::str::from_utf8(&output.stdout).unwrap(),
@@ -185,14 +183,14 @@ fn sys_is_a_small_module_and_the_interpreters_own_stays_out_of_reach() {
     );
     for name in ["modules", "_getframe", "path", "argv", "stdin"] {
         assert_eq!(
-            eval(&format!("import sys; sys.{name}")).stderr,
+            eval(&format!("import sys; sys.{name}"))?.stderr,
             format!(
                 "AttributeError: module 'sys' has no attribute '{name}' here, only exit, stdout and stderr\n"
             )
         );
     }
     for script in ["import os", "from sys import modules", "from sys import *"] {
-        let denied = eval(script);
+        let denied = eval(script)?;
         assert_eq!(denied.status, 1);
         assert!(
             denied.stderr.starts_with("ImportError: "),
@@ -200,10 +198,11 @@ fn sys_is_a_small_module_and_the_interpreters_own_stays_out_of_reach() {
             denied.stderr
         );
     }
+    Ok(())
 }
 
 #[test]
-fn printed_text_is_whole_up_to_4_mib_and_a_cut_is_an_error_on_stderr() {
+fn printed_text_is_whole_up_to_4_mib_and_a_cut_is_an_error_on_stderr() -> TestResult<()> {
     const LIMIT: usize = 4 * 1024 * 1024;
     let notice =
         "[stdout truncated at 4194304 bytes; print the rest from another python call]\n".to_owned();
@@ -240,20 +239,21 @@ fn printed_text_is_whole_up_to_4_mib_and_a_cut_is_an_error_on_stderr() {
             format!("{notice}ValueError: bad\n"),
         ),
     ] {
-        let output = eval(script);
+        let output = eval(script)?;
         assert_eq!(output.status, status, "{script}: {}", output.stderr);
         assert_eq!(output.stdout.len(), kept, "{script}");
         assert!(output.stdout.ends_with(last.as_bytes()), "{script}");
         assert_eq!(output.stderr, stderr, "{script}");
     }
+    Ok(())
 }
 
 #[test]
-fn a_full_stderr_still_says_why_the_script_failed() {
+fn a_full_stderr_still_says_why_the_script_failed() -> TestResult<()> {
     const LIMIT: usize = 65_536;
     let hint = "nothing was printed; result is no longer returned, so use print(result)\n";
     let fill = "import sys; sys.stderr.write('é' * 40000)";
-    let whole = eval("import sys; sys.stderr.write('x' * 65536)");
+    let whole = eval("import sys; sys.stderr.write('x' * 65536)")?;
     assert_eq!((whole.status, whole.stderr), (0, "x".repeat(LIMIT)));
     for (script, status, ending) in [
         (fill.to_owned(), 0, ""),
@@ -295,7 +295,7 @@ fn a_full_stderr_still_says_why_the_script_failed() {
             "",
         ),
     ] {
-        let output = eval(&script);
+        let output = eval(&script)?;
         assert_eq!(output.status, status, "{script}");
         assert!(
             output
@@ -308,6 +308,7 @@ fn a_full_stderr_still_says_why_the_script_failed() {
             "{script}"
         );
     }
+    Ok(())
 }
 
 #[test]
@@ -317,7 +318,8 @@ fn an_exit_message_shares_stderr_with_what_the_script_wrote() {
     let run = |written: usize, message: usize| {
         let output = eval(&format!(
             "import sys; sys.stderr.write('x' * {written}); sys.exit('y' * {message})"
-        ));
+        ))
+        .unwrap();
         assert_eq!(output.status, 1);
         output.stderr
     };
@@ -343,9 +345,9 @@ fn an_exit_message_shares_stderr_with_what_the_script_wrote() {
 }
 
 #[test]
-fn stderr_arrives_when_the_reader_of_stdout_has_gone() {
+fn stderr_arrives_when_the_reader_of_stdout_has_gone() -> TestResult<()> {
     for (ending, status) in [("", 141), ("; sys.exit(3)", 141)] {
-        let output = Harness::<PythonProvider>::get(component())
+        let output = Harness::<PythonProvider>::get(component()?)
             .close_stdout_after(2)
             .call(
                 "python.eval",
@@ -355,11 +357,12 @@ fn stderr_arrives_when_the_reader_of_stdout_has_gone() {
         assert_eq!(output.status, status, "{}", output.stderr);
         assert_eq!(output.stderr, "why\n");
     }
+    Ok(())
 }
 
 #[test]
 fn manifest_and_component_conform_to_typed_stdio() -> Result<(), Box<dyn std::error::Error>> {
-    conformance::<PythonProvider>(component())?;
+    conformance::<PythonProvider>(component()?)?;
     let manifest = provider::manifest::<PythonProvider>()?;
     assert_eq!(manifest.id.as_str(), "python");
     assert_eq!(manifest.command_words, ["python"]);
@@ -379,7 +382,7 @@ fn broker_component_and_native_keep_sandbox_and_script_streams() {
     std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
         .spawn(|| {
-            let path = component();
+            let path = component().unwrap();
             let source = b"print('hello')\nprint(40 + 2)\n";
             let input = json!({"script":"", "stdin_script":true});
             let real = Harness::<PythonProvider>::get(&path)
@@ -416,8 +419,8 @@ fn broker_component_and_native_keep_sandbox_and_script_streams() {
 }
 
 #[test]
-fn input_bound_and_invalid_input_are_rejected_before_vm_or_http() {
-    let component = component();
+fn input_bound_and_invalid_input_are_rejected_before_vm_or_http() -> TestResult<()> {
+    let component = component()?;
     let oversized = json!({"script":"x".repeat(65_537)});
     let result = Harness::<PythonProvider>::get(&component)
         .call("python.eval", oversized)
@@ -435,11 +438,12 @@ fn input_bound_and_invalid_input_are_rejected_before_vm_or_http() {
             .expect("invalid input reported");
         assert_ne!(result.status, 0);
     }
+    Ok(())
 }
 
 #[test]
-fn sql_grant_cannot_expand_old_eval_and_ungranted_storage_fails_closed() {
-    let path = component();
+fn sql_grant_cannot_expand_old_eval_and_ungranted_storage_fails_closed() -> TestResult<()> {
+    let path = component()?;
     let old = Harness::<PythonProvider>::get(&path)
         .call("python.eval", json!({"script":"import sqlite3"}))
         .expect("old capability");
@@ -474,11 +478,12 @@ fn sql_grant_cannot_expand_old_eval_and_ungranted_storage_fails_closed() {
         needs_component.status,
         provider::Code::COMPONENT_HARNESS_REQUIRED.status().get()
     );
+    Ok(())
 }
 
 #[test]
-fn bad_piped_sql_is_refused_before_disabled_storage_import() {
-    let path = component();
+fn bad_piped_sql_is_refused_before_disabled_storage_import() -> TestResult<()> {
+    let path = component()?;
     for pipe in [None, Some(vec![b'x'; 65_537]), Some(vec![0xff])] {
         let mut run = Harness::<PythonProvider>::get(&path);
         if let Some(pipe) = pipe {
@@ -492,10 +497,11 @@ fn bad_piped_sql_is_refused_before_disabled_storage_import() {
             .expect("invalid-input wins over rejected storage call");
         assert_eq!(output.status, 2, "{}", output.stderr);
     }
+    Ok(())
 }
 
 #[test]
-fn sandbox_remains_fresh_and_denies_effectful_builtins() {
+fn sandbox_remains_fresh_and_denies_effectful_builtins() -> TestResult<()> {
     for (code, expected) in [
         ("print('state' in globals())", "False\n"),
         (
@@ -503,13 +509,14 @@ fn sandbox_remains_fresh_and_denies_effectful_builtins() {
             "True\n",
         ),
     ] {
-        let output = eval(code);
+        let output = eval(code)?;
         assert_eq!(output.status, 0, "{}", output.stderr);
         assert_eq!(output.stdout, expected.as_bytes());
     }
-    let denied = eval("import os");
+    let denied = eval("import os")?;
     assert_eq!(denied.status, 1);
     assert!(denied.stderr.starts_with("ImportError: "));
+    Ok(())
 }
 
 #[test]
@@ -541,13 +548,14 @@ fn repeated_evaluations_on_one_thread_close_guest_introspection_without_poisonin
 }
 
 #[test]
-fn dict_insertion_order_survives_print_and_yaml() {
-    let output = eval("print({'b': 1, 'a': {'z': 0, 'y': 1}})");
+fn dict_insertion_order_survives_print_and_yaml() -> TestResult<()> {
+    let output = eval("print({'b': 1, 'a': {'z': 0, 'y': 1}})")?;
     assert_eq!(output.status, 0, "{}", output.stderr);
     assert_eq!(output.stdout, b"{'b': 1, 'a': {'z': 0, 'y': 1}}\n");
     let output = eval(
         "import yaml\nprint(list(yaml.safe_load('b: 1\\na: 2')), yaml.safe_dump({'a': 2, 'b': 1}) == yaml.safe_dump({'b': 1, 'a': 2}))",
-    );
+    )?;
     assert_eq!(output.status, 0, "{}", output.stderr);
     assert_eq!(output.stdout, b"['b', 'a'] True\n");
+    Ok(())
 }

@@ -49,19 +49,19 @@ mod _random {
                 return Err(vm.new_runtime_error("entropy unavailable outside invocation"));
             }
             let mut rng = self.rng.lock();
-            if rng.is_none() {
-                let mut bytes = [0; 32];
-                crate::entropy::draw(&mut bytes)
-                    .map_err(|()| vm.new_runtime_error("entropy unavailable outside invocation"))?;
-                let key: Vec<_> = bytes
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|b| u32::from_le_bytes(*b))
-                    .collect();
-                *rng = Some(MT19937::new_with_slice_seed(&key));
+            if let Some(rng) = rng.as_mut() {
+                return Ok(f(rng));
             }
-            Ok(f(rng.as_mut().unwrap()))
+            let mut bytes = [0; 32];
+            crate::entropy::draw(&mut bytes)
+                .map_err(|()| vm.new_runtime_error("entropy unavailable outside invocation"))?;
+            let key: Vec<_> = bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| u32::from_le_bytes(*b))
+                .collect();
+            Ok(f(rng.insert(MT19937::new_with_slice_seed(&key))))
         }
 
         #[pymethod]
@@ -169,18 +169,18 @@ mod _random {
                 .as_slice()
                 .try_into()
                 .map_err(|_| vm.new_value_error("state vector is the wrong size"))?;
-            let (index, state) = state.split_last().unwrap();
+            let [state @ .., index] = state;
             let index: usize = index.try_to_value(vm)?;
             if index > mt19937::N {
                 return Err(vm.new_value_error("invalid state"));
             }
-            let state: [u32; mt19937::N] = state
+            let words: [u32; mt19937::N] = state
                 .iter()
-                .map(|i| i.try_to_value(vm))
-                .process_results(|it| it.collect_array())?
-                .unwrap();
+                .map(|item| item.try_to_value(vm))
+                .process_results(|items| items.collect_array())?
+                .ok_or_else(|| vm.new_value_error("state vector is the wrong size"))?;
             let mut rng = MT19937::new_with_slice_seed(&[0]);
-            rng.set_state(&state);
+            rng.set_state(&words);
             rng.set_index(index);
             *self.rng.lock() = Some(rng);
             Ok(())

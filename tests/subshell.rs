@@ -23,20 +23,23 @@ fn child(status: u8, stdout: &[u8]) -> ChildScript {
     }
 }
 
-fn answer(bytes: &[u8]) -> Value {
-    serde_json::from_slice(bytes).expect("bounded JSON")
+fn answer(bytes: &[u8]) -> serde_json::Result<Value> {
+    serde_json::from_slice(bytes)
 }
 
-fn on_big_stack(f: impl FnOnce() + Send + 'static) {
-    std::thread::Builder::new()
+fn on_big_stack(
+    f: impl FnOnce() -> serde_json::Result<()> + Send + 'static,
+) -> std::io::Result<()> {
+    let worker = std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
-        .spawn(f)
-        .unwrap()
-        .join()
-        .unwrap();
+        .spawn(f)?;
+    match worker.join() {
+        Ok(result) => result.map_err(std::io::Error::from),
+        Err(failure) => std::panic::resume_unwind(failure),
+    }
 }
 
-fn native(native: &Native<PythonProvider>, body: &str) -> Value {
+fn native(native: &Native<PythonProvider>, body: &str) -> serde_json::Result<Value> {
     let output = native.call("python.eval", &program(body).to_string());
     assert_eq!(output.status, 0, "{}", output.stderr);
     answer(&output.stdout)
@@ -49,7 +52,7 @@ fn failure(native: &Native<PythonProvider>, body: &str) -> String {
 }
 
 #[test]
-fn run_returns_completed_run_with_child_status_and_stdout() {
+fn run_returns_completed_run_with_child_status_and_stdout() -> std::io::Result<()> {
     on_big_stack(|| {
         let local = Native::<PythonProvider>::new()
             .child(child(0, b"fix x\n"))
@@ -59,7 +62,7 @@ fn run_returns_completed_run_with_child_status_and_stdout() {
             &format!(
                 "r = s.run({PIPELINE:?})\n{FIELDS}\nr = s.run({PIPELINE:?})\nprint(json.dumps([fields, r.returncode, r.stdout]))"
             ),
-        );
+        )?;
         assert_eq!(
             ok,
             json!([{"returncode": 0, "stdout": "fix x\n", "stderr": "", "truncated": false}, 3, ""]),
@@ -69,11 +72,12 @@ fn run_returns_completed_run_with_child_status_and_stdout() {
         assert_eq!(children.len(), 2);
         assert_eq!(children[0].script, PIPELINE);
         assert_eq!(children[0].stdin, ChildInput::None);
-    });
+        Ok(())
+    })
 }
 
 #[test]
-fn child_output_is_capped_on_a_utf8_boundary_and_flagged() {
+fn child_output_is_capped_on_a_utf8_boundary_and_flagged() -> std::io::Result<()> {
     on_big_stack(|| {
         // Three bytes a character, so neither cap falls on a character's edge.
         let local = Native::<PythonProvider>::new()
@@ -88,7 +92,7 @@ fn child_output_is_capped_on_a_utf8_boundary_and_flagged() {
             &format!(
                 "r = s.run({PIPELINE:?})\nq = s.run({PIPELINE:?})\np = s.run({PIPELINE:?})\nprint(json.dumps([len(r.stdout.encode()), r.stdout == '€' * len(r.stdout), r.truncated, len(r.stderr.encode()), len(q.stdout), q.truncated, len(p.stdout), p.truncated]))"
             ),
-        );
+        )?;
         assert_eq!(
             output,
             json!([
@@ -103,7 +107,8 @@ fn child_output_is_capped_on_a_utf8_boundary_and_flagged() {
             ]),
             "{output}"
         );
-    });
+        Ok(())
+    })
 }
 
 #[test]
@@ -127,7 +132,7 @@ fn a_1_mib_json_answer_parses_and_prints_whole() {
         "r = s.run({PIPELINE:?})\nrows = json.loads(r.stdout)\nprint(json.dumps([len(r.stdout.encode()), r.truncated, len(rows), rows[-1]]))"
     ));
     assert_eq!(
-        answer(&parsed),
+        answer(&parsed).unwrap(),
         json!([stdout.len(), false, rows.len(), rows.last()])
     );
     let printed = run(&format!("print(s.run({PIPELINE:?}).stdout, end='')"));
@@ -152,7 +157,7 @@ fn a_childs_bytes_that_are_not_utf_8_are_reported_in_stderr() {
             )
             .expect("component invocation");
         assert_eq!(output.status, 0, "{}", output.stderr);
-        answer(&output.stdout)
+        answer(&output.stdout).unwrap()
     };
     assert_eq!(run(b"caf\xe9\n", ""), json!(["caf\u{fffd}\n", note]));
     assert_eq!(
@@ -165,7 +170,7 @@ fn a_childs_bytes_that_are_not_utf_8_are_reported_in_stderr() {
 }
 
 #[test]
-fn stdin_is_none_by_default_and_inherit_hands_over_the_rest() {
+fn stdin_is_none_by_default_and_inherit_hands_over_the_rest() -> std::io::Result<()> {
     on_big_stack(|| {
         let local = Native::<PythonProvider>::new()
             .stdin(b"piped rows\n".to_vec())
@@ -176,7 +181,7 @@ fn stdin_is_none_by_default_and_inherit_hands_over_the_rest() {
             &format!(
                 "s.run({PIPELINE:?}, stdin=None)\ns.run({PIPELINE:?}, stdin=s.INHERIT)\nprint(1)"
             ),
-        );
+        )?;
         assert_eq!(output, 1);
         let children = local.children();
         assert_eq!(children[0].stdin, ChildInput::None);
@@ -189,11 +194,12 @@ fn stdin_is_none_by_default_and_inherit_hands_over_the_rest() {
             &format!("s.run({PIPELINE:?}, stdin=b'data')"),
         );
         assert!(refused.starts_with("TypeError: "), "{refused}");
-    });
+        Ok(())
+    })
 }
 
 #[test]
-fn subshell_errors_and_closed_imports() {
+fn subshell_errors_and_closed_imports() -> std::io::Result<()> {
     on_big_stack(|| {
         let local = Native::<PythonProvider>::new();
         let refused = failure(&local, "s.run('x' * 65537)");
@@ -219,27 +225,29 @@ fn subshell_errors_and_closed_imports() {
             assert!(denied.starts_with("ImportError: "), "{module}: {denied}");
         }
         assert!(local.children().is_empty());
-    });
+        Ok(())
+    })
 }
 
 #[test]
-fn offline_pipeline_fixture_prints_child_fields() {
+fn offline_pipeline_fixture_prints_child_fields() -> std::io::Result<()> {
     on_big_stack(|| {
         let local = Native::<PythonProvider>::new().child(child(0, b"x #123 fix\n"));
         let output = native(
             &local,
             &format!("r = s.run({PIPELINE:?})\n{FIELDS}\nprint(json.dumps(fields))"),
-        );
+        )?;
         assert_eq!(
             output,
             json!({"returncode": 0, "stdout": "x #123 fix\n", "stderr": "", "truncated": false})
         );
         assert_eq!(local.children()[0].script, PIPELINE);
-    });
+        Ok(())
+    })
 }
 
 #[test]
-fn component_and_native_subshell_agree() {
+fn component_and_native_subshell_agree() -> std::io::Result<()> {
     let component: PathBuf = std::env::var_os("DEKOPON_PROVIDER_COMPONENT")
         .expect("DEKOPON_PROVIDER_COMPONENT must point at freshly built component")
         .into();
@@ -258,8 +266,8 @@ fn component_and_native_subshell_agree() {
             .stdin(b"rows\n".to_vec())
             .child(child(1, b"x\n"))
             .child(child(0, &vec![b'y'; 5 * 1024 * 1024]));
-        let native_output = native(&local, &body);
-        assert_eq!(answer(&real.stdout), native_output);
+        let native_output = native(&local, &body)?;
+        assert_eq!(answer(&real.stdout)?, native_output);
         assert_eq!(
             native_output,
             json!({"returncode": 1, "stdout": "x\n", "stderr": "", "truncated": false, "big": [CHILD_STDOUT_BYTES, true]}),
@@ -271,11 +279,12 @@ fn component_and_native_subshell_agree() {
             ChildInput::Inherit(b"rows\n".to_vec())
         );
         assert_eq!(real.children[1].stdin, ChildInput::None);
-    });
+        Ok(())
+    })
 }
 
 #[test]
-fn subshell_reports_the_failing_python_components_status_and_text() {
+fn subshell_reports_the_failing_python_components_status_and_text() -> serde_json::Result<()> {
     let component = PathBuf::from(std::env::var_os("DEKOPON_PROVIDER_COMPONENT").unwrap());
     let code = "print('x'); raise ValueError('bad')";
     let child = Harness::<PythonProvider>::get(&component)
@@ -300,7 +309,8 @@ fn subshell_reports_the_failing_python_components_status_and_text() {
         .unwrap();
     assert_eq!(parent.status, 0, "{}", parent.stderr);
     assert_eq!(
-        answer(&parent.stdout),
+        answer(&parent.stdout)?,
         json!([1, "x\n", "ValueError: bad\n"])
     );
+    Ok(())
 }
