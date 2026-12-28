@@ -20,9 +20,19 @@ use crate::{
 pub(crate) mod yaml_module {
     use super::*;
 
-    #[pyattr(name = "YAMLError", once)]
-    pub(super) fn error(vm: &VirtualMachine) -> PyTypeRef {
-        crate::exception::immutable_exception_type(
+    use crate::exception::{ExceptionClass, immutable_exception_type};
+    use rustpython_vm::{Py, builtins::PyModule};
+
+    fn module_exec(vm: &VirtualMachine, module: &Py<PyModule>) -> PyResult<()> {
+        __module_exec(vm, module);
+        module.set_attr("YAMLError", error(vm)?, vm)?;
+        Ok(())
+    }
+
+    pub(super) fn error(vm: &VirtualMachine) -> PyResult<PyTypeRef> {
+        thread_local! { static CLASS: ExceptionClass = const { ExceptionClass::new() }; }
+        immutable_exception_type(
+            &CLASS,
             vm,
             "yaml",
             "YAMLError",
@@ -32,9 +42,8 @@ pub(crate) mod yaml_module {
 
     #[pyfunction]
     fn safe_load(source: PyUtf8StrRef, vm: &VirtualMachine) -> PyResult {
-        load_yaml(source.as_str())
-            .map(|value| safe_json_to_py(&value, vm))
-            .map_err(|message| exception(vm, message))
+        let value = load_yaml(source.as_str()).map_err(|message| exception(vm, message))?;
+        safe_json_to_py(&value, vm)
     }
 
     #[pyfunction]
@@ -46,7 +55,7 @@ pub(crate) mod yaml_module {
 }
 
 fn exception(vm: &VirtualMachine, message: String) -> PyBaseExceptionRef {
-    vm.new_exception_msg(yaml_module::error(vm), message.into())
+    crate::exception::exception(vm, yaml_module::error(vm), message)
 }
 
 pub(crate) fn load_yaml(source: &str) -> Result<Value, String> {

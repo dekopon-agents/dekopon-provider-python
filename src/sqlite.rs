@@ -46,13 +46,22 @@ pub(crate) fn active() -> bool {
 pub(crate) mod sqlite_module {
     use super::*;
     use rustpython_vm::{
-        TryFromObject,
-        builtins::{PyList, PyTuple, PyTupleRef, PyTypeRef},
+        Py, TryFromObject,
+        builtins::{PyList, PyModule, PyTuple, PyTupleRef, PyTypeRef},
     };
 
-    #[pyattr(name = "ProgrammingError", once)]
-    fn programming_error(vm: &VirtualMachine) -> PyTypeRef {
-        crate::exception::immutable_exception_type(
+    use crate::exception::{ExceptionClass, immutable_exception_type};
+
+    fn module_exec(vm: &VirtualMachine, module: &Py<PyModule>) -> PyResult<()> {
+        __module_exec(vm, module);
+        module.set_attr("ProgrammingError", programming_error(vm)?, vm)?;
+        Ok(())
+    }
+
+    fn programming_error(vm: &VirtualMachine) -> PyResult<PyTypeRef> {
+        thread_local! { static CLASS: ExceptionClass = const { ExceptionClass::new() }; }
+        immutable_exception_type(
+            &CLASS,
             vm,
             "sqlite3",
             "ProgrammingError",
@@ -61,7 +70,7 @@ pub(crate) mod sqlite_module {
     }
 
     fn closed_error(vm: &VirtualMachine) -> rustpython_vm::builtins::PyBaseExceptionRef {
-        vm.new_exception_msg(programming_error(vm), "connection closed".into())
+        crate::exception::exception(vm, programming_error(vm), "connection closed")
     }
 
     #[pyattr]
@@ -409,7 +418,10 @@ fn bind_all(
     vm: &VirtualMachine,
 ) -> PyResult<()> {
     for (index, value) in values.into_iter().enumerate() {
-        stmt.bind_at(NonZeroUsize::new(index + 1).unwrap(), value)
+        let position = NonZeroUsize::MIN
+            .checked_add(index)
+            .ok_or_else(|| vm.new_value_error("too many parameters"))?;
+        stmt.bind_at(position, value)
             .map_err(|_| vm.new_value_error("SQL binding failed"))?;
     }
     Ok(())
@@ -502,8 +514,10 @@ fn parameter(param: &rustpython_vm::PyObjectRef, vm: &VirtualMachine) -> PyResul
     if param.class().is(vm.ctx.types.int_type) {
         return i64::try_from_object(vm, param.clone()).map(Value::from_i64);
     }
-    if param.class().is(vm.ctx.types.float_type) {
-        let number = param.downcast_ref::<PyFloat>().unwrap().to_f64();
+    if param.class().is(vm.ctx.types.float_type)
+        && let Some(float) = param.downcast_ref::<PyFloat>()
+    {
+        let number = float.to_f64();
         if !number.is_finite() {
             return Err(vm.new_value_error("nonfinite SQL parameter"));
         }
@@ -516,8 +530,10 @@ fn parameter(param: &rustpython_vm::PyObjectRef, vm: &VirtualMachine) -> PyResul
         }
         return Ok(Value::build_text(string.as_str().to_owned()));
     }
-    if param.class().is(vm.ctx.types.bytes_type) {
-        let bytes = param.downcast_ref::<PyBytes>().unwrap().as_bytes();
+    if param.class().is(vm.ctx.types.bytes_type)
+        && let Some(bytes) = param.downcast_ref::<PyBytes>()
+    {
+        let bytes = bytes.as_bytes();
         if bytes.len() > 4096 {
             return Err(vm.new_value_error("SQL blob parameter exceeds limit"));
         }

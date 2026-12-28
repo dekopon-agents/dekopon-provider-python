@@ -1,11 +1,13 @@
-use std::num::NonZeroU8;
+use std::{cell::Cell, num::NonZeroU8, rc::Rc};
 
 use dekopon_provider_sdk::provider::Code;
 use num_traits::ToPrimitive;
+use rustpython_common::rc::PyRc;
 use rustpython_vm::{
     AsObject, Interpreter, PyResult, Settings, VirtualMachine,
     builtins::{PyBaseExceptionRef, PyInt},
     compiler::Mode,
+    vm::PyGlobalState,
 };
 
 use crate::{
@@ -39,8 +41,8 @@ pub(crate) fn evaluate_sql(script: &str) -> Evaluation {
 
 fn evaluate_with_sql(script: &str, sql: bool) -> Evaluation {
     capture::take();
-    let interpreter = interpreter_with_sql(sql);
-    let completion = interpreter.enter(|vm| execute(script, vm, sql));
+    let completion = interpreter_with_sql(sql)
+        .and_then(|interpreter| interpreter.enter(|vm| execute(script, vm, sql)));
     Evaluation {
         streams: capture::take(),
         completion,
@@ -49,10 +51,10 @@ fn evaluate_with_sql(script: &str, sql: bool) -> Evaluation {
 
 #[cfg(test)]
 pub(crate) fn interpreter() -> Interpreter {
-    interpreter_with_sql(false)
+    interpreter_with_sql(false).expect("initialize test interpreter")
 }
 
-fn interpreter_with_sql(sql: bool) -> Interpreter {
+fn interpreter_with_sql(sql: bool) -> Result<Interpreter, PythonError> {
     let mut settings = Settings::default();
     settings.isolated = true;
     settings.ignore_environment = true;
@@ -88,18 +90,31 @@ fn interpreter_with_sql(sql: bool) -> Interpreter {
         crate::requests::requests_module::module_def(&builder.ctx),
         crate::subshell::subshell_module::module_def(&builder.ctx),
     ]);
-    builder
+    // The init hook cannot return an error. Require it to finish before entering guest code.
+    let initialized = Rc::new(Cell::new(None));
+    let ready = initialized.clone();
+    let interpreter = builder
         .add_native_modules(&definitions)
-        .init_hook(|vm| {
-            // Resolve time through our frozen UTC facade, never the ambient native module.
-            rustpython_common::rc::PyRc::get_mut(&mut vm.state)
-                .expect("exclusive VM initialization")
-                .module_defs
-                .remove("time");
-        })
+        .init_hook(move |vm| ready.set(Some(disable_native_time(&mut vm.state))))
         .add_frozen_modules(rustpython_pylib::FROZEN_STDLIB)
         .add_frozen_modules(include!(concat!(env!("OUT_DIR"), "/invocation_frozen.rs")))
-        .build()
+        .build();
+    initialized
+        .take()
+        .ok_or_else(|| diagnostic("RuntimeError", "VM initialization hook did not run"))??;
+    Ok(interpreter)
+}
+
+// Resolve time through our frozen UTC facade, never the ambient native module.
+fn disable_native_time(state: &mut PyRc<PyGlobalState>) -> Result<(), PythonError> {
+    let state = PyRc::get_mut(state).ok_or_else(|| {
+        diagnostic(
+            "RuntimeError",
+            "cannot disable native time without exclusive VM access",
+        )
+    })?;
+    state.module_defs.remove("time");
+    Ok(())
 }
 
 fn execute(script: &str, vm: &VirtualMachine, sql: bool) -> Result<Completion, PythonError> {
@@ -226,6 +241,23 @@ mod tests {
             serde_json::from_slice(&output.stdout).unwrap()
         };
         (value, crate::entropy::READS.with(|r| r.get()))
+    }
+
+    #[test]
+    fn native_time_is_removed_before_execution_and_shared_state_is_refused() {
+        on_python_thread(|| {
+            for sql in [false, true] {
+                super::interpreter_with_sql(sql).unwrap().enter(|vm| {
+                    assert!(!vm.state.module_defs.contains_key("time"));
+                    let mut shared = vm.state.clone();
+                    let error = super::disable_native_time(&mut shared).unwrap_err();
+                    assert_eq!(
+                        error.to_string(),
+                        "RuntimeError: cannot disable native time without exclusive VM access"
+                    );
+                });
+            }
+        });
     }
 
     #[test]

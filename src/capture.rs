@@ -89,23 +89,18 @@ pub(crate) fn exit_message(text: &PyStr, vm: &VirtualMachine) -> PyResult<Captur
 pub(crate) mod sys_module {
     use super::*;
     use rustpython_vm::{
-        PyPayload, PyRef,
-        builtins::PyStrRef,
+        Py, PyPayload,
+        builtins::{PyModule, PyStrRef},
         class::PyClassImpl,
         function::{ArgIterable, FuncArgs},
         pyclass,
     };
 
-    #[pyattr]
-    fn stdout(vm: &VirtualMachine) -> PyRef<TextStream> {
+    fn module_exec(vm: &VirtualMachine, module: &Py<PyModule>) -> PyResult<()> {
+        __module_exec(vm, module);
         TextStream::make_static_type();
-        TextStream(Stream::Stdout).into_ref(&vm.ctx)
-    }
-
-    #[pyattr]
-    fn stderr(vm: &VirtualMachine) -> PyRef<TextStream> {
-        TextStream::make_static_type();
-        TextStream(Stream::Stderr).into_ref(&vm.ctx)
+        module.set_attr("stdout", TextStream(Stream::Stdout).into_ref(&vm.ctx), vm)?;
+        module.set_attr("stderr", TextStream(Stream::Stderr).into_ref(&vm.ctx), vm)
     }
 
     // Calls the interpreter's function instead of handing out an object of its `sys`.

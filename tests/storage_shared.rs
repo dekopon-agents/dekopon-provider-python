@@ -1,4 +1,6 @@
 //! Two real components, one owner-selected agent namespace, distinct invocations.
+mod common;
+use common::{TestResult, component};
 use dekopon_broker::{
     Broker, BrokerBuildError, BrokerLimits, ConstraintCatalog, ConstraintSet, IdentityDirectory,
     PolicyEngine, PolicyWorld,
@@ -22,30 +24,25 @@ const TURSO_RELEASE_URL: &str = "https://github.com/dekopon-agents/dekopon-provi
 const TURSO_RELEASE_SHA256: &str =
     "5242f5441f41db7e84a763bcaffcb8e5b02e03035ca548d671a549a6a3fd2f40";
 
-fn path(name: &str) -> std::path::PathBuf {
-    std::env::var_os(name)
-        .unwrap_or_else(|| panic!("{name} required for built-component storage test"))
-        .into()
-}
-
 fn sha256_hex(path: &std::path::Path) -> std::io::Result<String> {
     use sha2::Digest;
     let digest = sha2::Sha256::digest(std::fs::read(path)?);
     Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-fn turso_component() -> std::path::PathBuf {
-    static RELEASED: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+fn turso_component() -> TestResult<std::path::PathBuf> {
+    static RELEASED: std::sync::OnceLock<std::io::Result<std::path::PathBuf>> =
+        std::sync::OnceLock::new();
     if let Some(path) = std::env::var_os("DEKOPON_TURSO_COMPONENT") {
-        return path.into();
+        return Ok(path.into());
     }
     RELEASED
         .get_or_init(|| {
             let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("turso-sql-release");
-            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::create_dir_all(&dir)?;
             let cached = dir.join(format!("{TURSO_RELEASE_SHA256}.wasm"));
             if sha256_hex(&cached).is_ok_and(|digest| digest == TURSO_RELEASE_SHA256) {
-                return cached;
+                return Ok(cached);
             }
             let partial = dir.join(format!("download-{}.part", std::process::id()));
             let status = std::process::Command::new("curl")
@@ -61,17 +58,21 @@ fn turso_component() -> std::path::PathBuf {
                 .arg(&partial)
                 .arg(TURSO_RELEASE_URL)
                 .status()
-                .expect("curl fetches the released Turso SQL component");
+                .map_err(|error| {
+                    std::io::Error::new(error.kind(), format!("fetch Turso SQL with curl: {error}"))
+                })?;
             assert!(status.success(), "curl {TURSO_RELEASE_URL}: {status}");
-            let digest = sha256_hex(&partial).unwrap();
+            let digest = sha256_hex(&partial)?;
             assert_eq!(
                 digest, TURSO_RELEASE_SHA256,
                 "released Turso SQL component digest"
             );
-            std::fs::rename(&partial, &cached).unwrap();
-            cached
+            std::fs::rename(&partial, &cached)?;
+            Ok(cached)
         })
-        .clone()
+        .as_ref()
+        .cloned()
+        .map_err(|error| format!("load released Turso SQL component: {error}").into())
 }
 
 fn grant(
@@ -79,14 +80,8 @@ fn grant(
     id: InvocationId,
     capability: CapabilityId,
     provider: ProviderId,
-) -> StorageGrant {
-    grant_in_namespace(
-        host,
-        id,
-        capability,
-        provider,
-        Some("turso".parse().unwrap()),
-    )
+) -> TestResult<StorageGrant> {
+    grant_in_namespace(host, id, capability, provider, Some("turso".parse()?))
 }
 
 fn grant_in_namespace(
@@ -95,8 +90,8 @@ fn grant_in_namespace(
     capability: CapabilityId,
     provider: ProviderId,
     namespace: Option<ProviderId>,
-) -> StorageGrant {
-    host.grant(
+) -> TestResult<StorageGrant> {
+    Ok(host.grant(
         StorageGrantRequest::new(
             id,
             capability,
@@ -104,83 +99,67 @@ fn grant_in_namespace(
             StorageInterface::DurableFiles,
             StorageAccess::ReadWrite,
             StorageScope::Agent,
-            "storage-test-agent".parse::<AgentId>().unwrap(),
+            "storage-test-agent".parse::<AgentId>()?,
             "slack",
             "testkit-transport",
             "c0123abc",
             "c0123abc:1712345678.000100",
         )
         .with_shared_namespace(namespace),
-    )
-    .expect("stable shared storage grant")
+    )?)
 }
 
 // Every physical data token must correspond to one of the fixed database or its
 // engine-managed WAL sidecars. vfs_stat resolves names without creating a file.
-fn namespace_objects(host: &StorageHost, root: &std::path::Path) -> Vec<String> {
-    fn data_files(path: &std::path::Path, found: &mut Vec<String>) {
-        for entry in std::fs::read_dir(path).unwrap() {
-            let entry = entry.unwrap();
-            if entry.file_type().unwrap().is_dir() {
+fn namespace_objects(host: &StorageHost, root: &std::path::Path) -> TestResult<Vec<String>> {
+    fn data_files(path: &std::path::Path, found: &mut Vec<String>) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(path)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
                 if entry.file_name() == "data" {
-                    found.extend(
-                        std::fs::read_dir(entry.path())
-                            .unwrap()
-                            .map(|file| file.unwrap().file_name().to_string_lossy().into_owned()),
-                    );
+                    for file in std::fs::read_dir(entry.path())? {
+                        found.push(file?.file_name().to_string_lossy().into_owned());
+                    }
                 } else {
-                    data_files(&entry.path(), found);
+                    data_files(&entry.path(), found)?;
                 }
             }
         }
+        Ok(())
     }
-    let id: InvocationId = format!("inspect-sql-{}", INVOCATION.fetch_add(1, Ordering::Relaxed))
-        .parse()
-        .unwrap();
-    let mut handle = host
-        .begin(grant(
-            host,
-            id,
-            "turso.exec".parse().unwrap(),
-            "turso".parse().unwrap(),
-        ))
-        .unwrap();
+    let id: InvocationId =
+        format!("inspect-sql-{}", INVOCATION.fetch_add(1, Ordering::Relaxed)).parse()?;
+    let mut handle = host.begin(grant(host, id, "turso.exec".parse()?, "turso".parse()?)?)?;
     let names = ["main.db", "main.db-wal", "main.db-shm"];
-    let allowed = names
-        .iter()
-        .filter(|name| handle.vfs_stat(name).unwrap().is_some())
-        .count();
+    let mut allowed = 0;
+    for name in names {
+        if handle.vfs_stat(name)?.is_some() {
+            allowed += 1;
+        }
+    }
     handle.abort();
     let mut found = Vec::new();
-    data_files(&root.join("namespaces"), &mut found);
+    data_files(&root.join("namespaces"), &mut found)?;
     found.sort();
     assert_eq!(
         found.len(),
         allowed,
         "unexpected durable object beside fixed main.db/WAL sidecars: {found:?}"
     );
-    assert!(handle_main_exists(host), "main.db must have been opened");
-    found
+    assert!(handle_main_exists(host)?, "main.db must have been opened");
+    Ok(found)
 }
 
-fn handle_main_exists(host: &StorageHost) -> bool {
+fn handle_main_exists(host: &StorageHost) -> TestResult<bool> {
     let id: InvocationId = format!(
         "inspect-main-{}",
         INVOCATION.fetch_add(1, Ordering::Relaxed)
     )
-    .parse()
-    .unwrap();
-    let mut handle = host
-        .begin(grant(
-            host,
-            id,
-            "turso.exec".parse().unwrap(),
-            "turso".parse().unwrap(),
-        ))
-        .unwrap();
-    let exists = handle.vfs_stat("main.db").unwrap().is_some();
+    .parse()?;
+    let mut handle = host.begin(grant(host, id, "turso.exec".parse()?, "turso".parse()?)?)?;
+    let exists = handle.vfs_stat("main.db")?.is_some();
     handle.abort();
-    exists
+    Ok(exists)
 }
 
 async fn call(
@@ -189,14 +168,14 @@ async fn call(
     provider: &str,
     capability: &str,
     input: Value,
-) -> Result<Value, String> {
+) -> TestResult<Value> {
     call_in_namespace(
         registry,
         host,
         provider,
         capability,
         input,
-        Some("turso".parse().unwrap()),
+        Some("turso".parse()?),
     )
     .await
 }
@@ -208,15 +187,15 @@ async fn call_in_namespace(
     capability: &str,
     input: Value,
     namespace: Option<ProviderId>,
-) -> Result<Value, String> {
+) -> TestResult<Value> {
     let output = invoke(registry, host, provider, capability, input, namespace).await?;
     if output.status != 0 || !output.stderr.is_empty() {
-        return Err(format!("unexpected provider output: {output:?}"));
+        return Err(format!("unexpected provider output: {output:?}").into());
     }
     if output.stdout.is_empty() {
         return Ok(Value::Null);
     }
-    serde_json::from_slice(&output.stdout).map_err(|error| format!("{error}: {output:?}"))
+    serde_json::from_slice(&output.stdout).map_err(|error| format!("{error}: {output:?}").into())
 }
 
 #[derive(Debug)]
@@ -233,16 +212,15 @@ async fn invoke(
     capability: &str,
     input: Value,
     namespace: Option<ProviderId>,
-) -> Result<Output, String> {
+) -> TestResult<Output> {
     let id: InvocationId = format!(
         "shared-sql-test-{}",
         INVOCATION.fetch_add(1, Ordering::Relaxed)
     )
-    .parse()
-    .unwrap();
-    let capability: CapabilityId = capability.parse().unwrap();
-    let provider: ProviderId = provider.parse().unwrap();
-    let agent: AgentId = "storage-test-agent".parse().unwrap();
+    .parse()?;
+    let capability: CapabilityId = capability.parse()?;
+    let provider: ProviderId = provider.parse()?;
+    let agent: AgentId = "storage-test-agent".parse()?;
     let scope = StorageScope::Agent;
     let grant = grant_in_namespace(
         host,
@@ -250,12 +228,12 @@ async fn invoke(
         capability.clone(),
         provider.clone(),
         namespace.clone(),
-    );
+    )?;
     let proposed = ProposedInvocation::new(
         id,
         capability,
         Actor::Agent { agent },
-        TraceId::new(*b"dekopon-testkit!").unwrap(),
+        TraceId::new(*b"dekopon-testkit!")?,
         input,
     );
     let constraints = ExecutionConstraints {
@@ -275,15 +253,15 @@ async fn invoke(
     let authorized = AuthorizationGate::new()
         .authorize(proposed, provider, constraints)
         .map_err(|e| format!("authorize: {e}"))?;
-    let (writer, reader) = std::os::unix::net::UnixStream::pair().unwrap();
-    let captured = std::thread::spawn(move || {
+    let (writer, reader) = std::os::unix::net::UnixStream::pair()?;
+    let captured = std::thread::Builder::new().spawn(move || {
         use std::io::Read as _;
         let mut bytes = Vec::new();
         reader
             .take(1024 * 1024)
             .read_to_end(&mut bytes)
             .map(|_| bytes)
-    });
+    })?;
     let assets = AssetInputs {
         streams: Some(Streams {
             stdin: None,
@@ -294,14 +272,17 @@ async fn invoke(
     let invoked = registry
         .invoke_with_storage(authorized, None, Some(grant), Default::default(), assets)
         .await;
-    let bytes = captured.join().unwrap().map_err(|e| e.to_string())?;
+    let bytes = match captured.join() {
+        Ok(bytes) => bytes?,
+        Err(failure) => std::panic::resume_unwind(failure),
+    };
     let (status, stderr) = match invoked {
         Ok(output) => (0, output.stderr),
         Err(failure) => match *failure.error {
             dekopon_broker_host::BrokerHostError::ProviderFailure { status, stderr, .. } => {
                 (status, stderr)
             }
-            error => return Err(format!("invoke: {error}")),
+            error => return Err(format!("invoke: {error}").into()),
         },
     };
     Ok(Output {
@@ -316,9 +297,9 @@ fn storage_set(
     interface: StorageInterface,
     scope: StorageScope,
     namespace: Option<&str>,
-) -> ConstraintSet {
-    ConstraintSet {
-        provider: provider.parse().unwrap(),
+) -> TestResult<ConstraintSet> {
+    Ok(ConstraintSet {
+        provider: provider.parse()?,
         effect: EffectKind::LocalWrite,
         risk: if provider == "python" {
             RiskLevel::High
@@ -332,49 +313,49 @@ fn storage_set(
                 access: StorageAccess::ReadWrite,
                 scope,
                 retention: Default::default(),
-                namespace: namespace.map(|name| name.parse().unwrap()),
+                namespace: namespace.map(str::parse).transpose()?,
                 isolation: Default::default(),
             }),
             ..Default::default()
         },
-    }
+    })
 }
 
+// Keep fixture errors separate from the broker rejections asserted below.
 fn broker_load(
     registry: BrokerProviderRegistry,
     python: ConstraintSet,
     turso: ConstraintSet,
-) -> Result<Broker, BrokerBuildError> {
+) -> TestResult<Result<Broker, BrokerBuildError>> {
     let world = PolicyWorld::new(
-        ["test-peer".parse().unwrap()],
+        ["test-peer".parse()?],
         registry
             .capabilities()
             .map(|(provider, capability)| (capability.id.clone(), provider.clone())),
-    )
-    .unwrap();
-    Broker::new(
+    )?;
+    Ok(Broker::new(
         registry,
-        "test-broker".parse().unwrap(),
-        PolicyEngine::new("", &world).unwrap(),
+        "test-broker".parse()?,
+        PolicyEngine::new("", &world)?,
         ConstraintCatalog::new([
-            ("python.sqlite-eval".parse().unwrap(), python),
-            ("turso.exec".parse().unwrap(), turso),
-        ])
-        .unwrap(),
+            ("python.sqlite-eval".parse()?, python),
+            ("turso.exec".parse()?, turso),
+        ])?,
         IdentityDirectory::empty(),
         BrokerLimits::default(),
-    )
+    ))
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn broker_config_load_checks_local_null_invalid_and_conflicting_namespaces() {
+async fn broker_config_load_checks_local_null_invalid_and_conflicting_namespaces() -> TestResult<()>
+{
     let root = tempfile::tempdir().unwrap();
     let host = StorageHost::open(
         root.path().canonicalize().unwrap().join("storage"),
         StorageLimits::default(),
     )
     .unwrap();
-    let sources = || [path("DEKOPON_PROVIDER_COMPONENT"), turso_component()];
+    let sources = [component()?, turso_component()?];
     let compiled = BrokerHostOptions {
         cwasm_dir: Some(root.path().canonicalize().unwrap().join("cwasm")),
         compiled_cache_mode: CompiledCacheMode::Publisher,
@@ -382,7 +363,7 @@ async fn broker_config_load_checks_local_null_invalid_and_conflicting_namespaces
     };
     let load = || {
         BrokerProviderRegistry::load_with_options(
-            sources(),
+            sources.clone(),
             BrokerHostLimits::default(),
             Some(host.clone()),
             &compiled,
@@ -412,14 +393,14 @@ async fn broker_config_load_checks_local_null_invalid_and_conflicting_namespaces
                 StorageInterface::DurableFiles,
                 StorageScope::Agent,
                 None
-            ),
+            )?,
             storage_set(
                 "turso",
                 StorageInterface::DurableFiles,
                 StorageScope::Agent,
                 None
-            ),
-        )
+            )?,
+        )?
         .is_ok(),
         "both provider-local configurations load"
     );
@@ -431,14 +412,14 @@ async fn broker_config_load_checks_local_null_invalid_and_conflicting_namespaces
                 python(
                     StorageScope::SharedConversation,
                     StorageInterface::DurableFiles
-                ),
+                )?,
                 storage_set(
                     "turso",
                     StorageInterface::DurableFiles,
                     StorageScope::Agent,
                     None
-                ),
-            ),
+                )?,
+            )?,
             Err(BrokerBuildError::ConflictingStorageNamespaces { .. })
         ),
         "named namespace at conversation scope must refuse at broker load"
@@ -447,14 +428,14 @@ async fn broker_config_load_checks_local_null_invalid_and_conflicting_namespaces
         matches!(
             broker_load(
                 load().await.unwrap(),
-                python(StorageScope::Agent, StorageInterface::Workspace),
+                python(StorageScope::Agent, StorageInterface::Workspace)?,
                 storage_set(
                     "turso",
                     StorageInterface::DurableFiles,
                     StorageScope::Agent,
                     None
-                ),
-            ),
+                )?,
+            )?,
             Err(BrokerBuildError::ConflictingStorageNamespaces { .. })
         ),
         "named namespace on a workspace must refuse at broker load"
@@ -481,10 +462,11 @@ async fn broker_config_load_checks_local_null_invalid_and_conflicting_namespaces
         json!([]),
         "null/absent unexpectedly shared Turso storage: {turso_read}"
     );
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn built_python_and_turso_cross_read_persisted_rows_both_directions() {
+async fn built_python_and_turso_cross_read_persisted_rows_both_directions() -> TestResult<()> {
     let root = tempfile::tempdir().unwrap();
     let host = StorageHost::open(
         root.path().canonicalize().unwrap().join("storage"),
@@ -492,7 +474,7 @@ async fn built_python_and_turso_cross_read_persisted_rows_both_directions() {
     )
     .unwrap();
     let registry = BrokerProviderRegistry::load_with_storage(
-        [path("DEKOPON_PROVIDER_COMPONENT"), turso_component()],
+        [component()?, turso_component()?],
         BrokerHostLimits::default(),
         Some(host.clone()),
     )
@@ -666,14 +648,14 @@ async fn built_python_and_turso_cross_read_persisted_rows_both_directions() {
         ("uri", "'file:main.db?mode=rw'"),
         ("memory", "':memory:'"),
     ] {
-        let before = namespace_objects(&host, &storage_root);
+        let before = namespace_objects(&host, &storage_root)?;
         let p = python_run("python.sqlite-eval", python(&format!(
             "import sqlite3\nc=sqlite3.connect({arg})\nc.execute('CREATE TABLE refused_{name}(v)')\nc.execute(\"INSERT INTO note (body) VALUES ('refused')\")\nc.commit()",
         ))).await.unwrap();
         assert_eq!(p.status, 1, "{p:?}");
         assert!(p.stderr.starts_with("TypeError: "), "{p:?}");
         assert_eq!(
-            namespace_objects(&host, &storage_root),
+            namespace_objects(&host, &storage_root)?,
             before,
             "{name} created a durable object"
         );
@@ -696,7 +678,7 @@ async fn built_python_and_turso_cross_read_persisted_rows_both_directions() {
             "{name}: {unchanged}"
         );
     }
-    let before = namespace_objects(&host, &storage_root);
+    let before = namespace_objects(&host, &storage_root)?;
     let closed = python_run("python.sqlite-eval", python(
         "import sqlite3\nc=sqlite3.connect()\nc.close()\nc.execute('CREATE TABLE refused_closed(v)')\nc.execute(\"INSERT INTO note (body) VALUES ('refused')\")",
     )).await.unwrap();
@@ -706,7 +688,7 @@ async fn built_python_and_turso_cross_read_persisted_rows_both_directions() {
         "{closed:?}"
     );
     assert_eq!(
-        namespace_objects(&host, &storage_root),
+        namespace_objects(&host, &storage_root)?,
         before,
         "use-after-close created a durable object"
     );
@@ -735,10 +717,11 @@ async fn built_python_and_turso_cross_read_persisted_rows_both_directions() {
         .unwrap();
         assert_eq!(p.status, 1, "{script}: {p:?}");
     }
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn sqlite_eval_supports_broker_entropy_utc_datetime_and_statistics() {
+async fn sqlite_eval_supports_broker_entropy_utc_datetime_and_statistics() -> TestResult<()> {
     let root = tempfile::tempdir().unwrap();
     let host = StorageHost::open(
         root.path().canonicalize().unwrap().join("storage"),
@@ -746,7 +729,7 @@ async fn sqlite_eval_supports_broker_entropy_utc_datetime_and_statistics() {
     )
     .unwrap();
     let registry = BrokerProviderRegistry::load_with_storage(
-        [path("DEKOPON_PROVIDER_COMPONENT")],
+        [component()?],
         BrokerHostLimits::default(),
         Some(host.clone()),
     )
@@ -803,10 +786,11 @@ async fn sqlite_eval_supports_broker_entropy_utc_datetime_and_statistics() {
         .await
         .unwrap();
     assert_eq!(first, second);
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn executemany_writes_all_or_nothing_and_turso_reads_the_rows() {
+async fn executemany_writes_all_or_nothing_and_turso_reads_the_rows() -> TestResult<()> {
     let root = tempfile::tempdir().unwrap();
     let host = StorageHost::open(
         root.path().canonicalize().unwrap().join("storage"),
@@ -814,7 +798,7 @@ async fn executemany_writes_all_or_nothing_and_turso_reads_the_rows() {
     )
     .unwrap();
     let registry = BrokerProviderRegistry::load_with_storage(
-        [path("DEKOPON_PROVIDER_COMPONENT"), turso_component()],
+        [component()?, turso_component()?],
         BrokerHostLimits::default(),
         Some(host.clone()),
     )
@@ -948,4 +932,5 @@ async fn executemany_writes_all_or_nothing_and_turso_reads_the_rows() {
     .await
     .unwrap();
     assert_eq!(t["results"][0]["rows"][0][0], 0, "{t}");
+    Ok(())
 }

@@ -158,16 +158,27 @@ fn child_stderr(raw: &str, replaced: bool) -> Result<String, TryReserveError> {
 pub(crate) mod subshell_module {
     use super::*;
     use rustpython_vm::{
-        FromArgs, PyObjectRef, PyRef, TryFromObject,
-        builtins::{PyStr, PyStrRef, PyUtf8StrRef},
+        FromArgs, Py, PyObjectRef, TryFromObject,
+        builtins::{PyModule, PyStr, PyStrRef, PyUtf8StrRef},
         class::PyClassImpl,
         function::ArgIterable,
         pyclass,
     };
 
-    #[pyattr(name = "SubshellError", once)]
-    fn error(vm: &VirtualMachine) -> PyTypeRef {
-        crate::exception::immutable_exception_type(
+    use crate::exception::{ExceptionClass, exception, immutable_exception_type};
+
+    fn module_exec(vm: &VirtualMachine, module: &Py<PyModule>) -> PyResult<()> {
+        __module_exec(vm, module);
+        module.set_attr("SubshellError", error(vm)?, vm)?;
+        Inherit::make_static_type();
+        module.set_attr("INHERIT", Inherit.into_ref(&vm.ctx), vm)?;
+        Ok(())
+    }
+
+    fn error(vm: &VirtualMachine) -> PyResult<PyTypeRef> {
+        thread_local! { static CLASS: ExceptionClass = const { ExceptionClass::new() }; }
+        immutable_exception_type(
+            &CLASS,
             vm,
             "dekopon_subshell",
             "SubshellError",
@@ -182,12 +193,6 @@ pub(crate) mod subshell_module {
 
     #[pyclass]
     impl Inherit {}
-
-    #[pyattr(name = "INHERIT")]
-    fn inherit(vm: &VirtualMachine) -> PyRef<Inherit> {
-        Inherit::make_static_type();
-        Inherit.into_ref(&vm.ctx)
-    }
 
     #[pyattr]
     #[pyclass(module = "dekopon_subshell", name = "CompletedRun")]
@@ -296,7 +301,7 @@ pub(crate) mod subshell_module {
             SpawnFailure::Refused(refusal) => refusal.clone(),
             SpawnFailure::Read(cause) => format!("child stdout could not be read: {cause}"),
         };
-        exception(vm, error(vm), &message)
+        exception(vm, error(vm), message)
     }
 }
 
@@ -323,10 +328,6 @@ fn spawn(script: &str, stdin: ChildStdin, limit: usize) -> Result<Child, SpawnFa
             stderr: exit.stderr,
         })
     })
-}
-
-fn exception(vm: &VirtualMachine, class: PyTypeRef, message: &str) -> PyBaseExceptionRef {
-    vm.new_exception_msg(class, message.to_owned().into())
 }
 
 #[cfg(test)]

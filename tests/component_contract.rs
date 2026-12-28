@@ -34,38 +34,48 @@ fn component_has_exact_combined_toolkit_authority() {
 }
 
 /// The folder of the `rustpython-vm` that the component is compiled from.
-fn rustpython_vm_dir() -> PathBuf {
+fn rustpython_vm_dir() -> Result<PathBuf, Box<dyn std::error::Error>> {
     let output = Command::new(env!("CARGO"))
         .args(["metadata", "--locked", "--format-version", "1"])
         .args(["--filter-platform", "wasm32-unknown-unknown"])
         .arg("--manifest-path")
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"))
-        .output()
-        .expect("run cargo metadata");
+        .output()?;
     assert!(
         output.status.success(),
         "cargo metadata failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let metadata: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("cargo metadata prints JSON");
+    let metadata: serde_json::Value = serde_json::from_slice(&output.stdout)?;
     let manifests: Vec<_> = metadata["packages"]
         .as_array()
-        .expect("packages")
+        .ok_or("missing packages in cargo metadata")?
         .iter()
         .filter(|package| package["name"] == "rustpython-vm")
-        .map(|package| PathBuf::from(package["manifest_path"].as_str().expect("manifest_path")))
-        .collect();
+        .map(|package| {
+            package["manifest_path"]
+                .as_str()
+                .map(PathBuf::from)
+                .ok_or("missing rustpython-vm manifest_path")
+        })
+        .collect::<Result<_, _>>()?;
     let [manifest] = manifests.as_slice() else {
-        panic!("expected one rustpython-vm, found {manifests:?}");
+        return Err(format!("expected one rustpython-vm, found {manifests:?}").into());
     };
-    manifest.parent().expect("manifest folder").to_path_buf()
+    Ok(manifest
+        .parent()
+        .ok_or("missing manifest folder")?
+        .to_path_buf())
 }
 
 #[test]
 fn rustpython_vm_build_script_never_freezes_the_environment() {
-    let source = std::fs::read_to_string(rustpython_vm_dir().join("build.rs"))
-        .expect("the build script of the rustpython-vm Cargo fetched");
+    let source = std::fs::read_to_string(
+        rustpython_vm_dir()
+            .expect("rustpython-vm metadata")
+            .join("build.rs"),
+    )
+    .expect("the build script of the rustpython-vm Cargo fetched");
     assert!(source.contains("write!(f, \"sysvars! {{ }}\")"));
     assert!(!source.contains("env::vars"));
     assert!(!source.contains("Command::new(\"git\")"));
