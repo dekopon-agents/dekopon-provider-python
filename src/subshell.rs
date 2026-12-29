@@ -90,6 +90,10 @@ impl Drop for ClearSpawn {
     }
 }
 
+pub(crate) fn can_spawn() -> bool {
+    INVOCATION_SPAWN.with_borrow(Option::is_some)
+}
+
 pub(crate) fn with_spawn<R>(spawn: Spawn, f: impl FnOnce() -> R) -> R {
     INVOCATION_SPAWN.with(|slot| {
         assert!(slot.borrow().is_none(), "nested Python spawn invocation");
@@ -243,7 +247,9 @@ pub(crate) mod subshell_module {
             None => ChildStdin::None,
             Some(value) if value.downcast_ref::<Inherit>().is_some() => ChildStdin::Inherit,
             Some(_) => {
-                return Err(vm.new_type_error("stdin must be None or dekopon_subshell.INHERIT"));
+                return Err(vm.new_type_error(
+                    r#"stdin must be None or dekopon_subshell.INHERIT. To give a command text, put it in the script: run("fs put NAME <<'END'\n" + text + "\nEND")"#,
+                ));
             }
         };
         let child = spawn(script, stdin, STDOUT_BYTES).map_err(|failure| raised(&failure, vm))?;

@@ -29,6 +29,13 @@ finished results still come back. If this script's time runs out first, scripts 
 started go on as background jobs.
 There is no open(): read a saved file with run(\"fs cat PATH\").stdout. It needs the
 same fs grant as fs cat in the shell. Print only what you need from it.
+To give a command text, use a quoted here-document. This adds a newline.
+Choose a delimiter (here END) that never appears on a line by itself in text.
+  from dekopon_subshell import run
+  run(\"fs put NAME <<'END'\\n\" + text + \"\\nEND\")
+To read piped data, supply the script with python -c.
+  import dekopon_subshell
+  dekopon_subshell.run('cat', stdin=dekopon_subshell.INHERIT).stdout
 INHERIT hands the child the rest of this invocation's stdin; do not read parent
 stdin afterwards. Non-empty child stdout ends in a newline. Child stderr is usually
 empty. It says when the host dropped output past 8 MiB, and when output was not

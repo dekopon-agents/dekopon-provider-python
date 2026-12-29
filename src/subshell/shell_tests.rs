@@ -213,7 +213,9 @@ impl CapabilityInvoker for Shell {
     }
 
     fn command_words(&self) -> Vec<String> {
-        ["meet", "after", "hold", "big"].map(str::to_owned).to_vec()
+        ["meet", "after", "hold", "big", "fs"]
+            .map(str::to_owned)
+            .to_vec()
     }
 
     fn run(&self, call: RunCall, streams: Streams, tree: &TreeContext) -> RunResult {
@@ -243,6 +245,12 @@ impl CapabilityInvoker for Shell {
                 (false, "stopped\n".to_owned())
             }
             "big" => (true, "x".repeat(number())),
+            "fs" => {
+                assert_eq!(words, ["put", "NAME"]);
+                let input =
+                    std::fs::File::from(streams.stdin.as_ref().unwrap().try_clone().unwrap());
+                (true, std::io::read_to_string(input).unwrap())
+            }
             _ => return dekopon_shell::render_run(call, None, streams),
         };
         match render_command(streams, &text, String::new(), u8::from(!met)) {
@@ -874,13 +882,73 @@ fn the_component_shares_4_mib_among_more_big_answers_than_its_memory_holds() {
     }
 }
 
-#[test]
-fn the_example_in_help_runs() {
-    let CommandRunOutcome::Rendered { stdout: help, .. } =
+fn help() -> String {
+    let CommandRunOutcome::Rendered { stdout, .. } =
         command::<crate::PythonProvider>(&["--help".to_owned()], false)
     else {
         panic!("help is rendered")
     };
+    stdout
+}
+
+#[test]
+fn stdin_examples_in_errors_and_help_pass_the_text() {
+    let component = std::env::var_os("DEKOPON_PROVIDER_COMPONENT").unwrap();
+    let python = || Harness::<crate::PythonProvider>::get(std::path::PathBuf::from(&component));
+    let refused = |script: &str| {
+        let output = python()
+            .call("python.eval", json!({"script": script}))
+            .unwrap();
+        assert_eq!(output.status, 1);
+        assert!(output.children.is_empty());
+        output.stderr
+    };
+    let put = r#"run("fs put NAME <<'END'\n" + text + "\nEND")"#;
+    let cat = "dekopon_subshell.run('cat', stdin=dekopon_subshell.INHERIT).stdout";
+    assert_eq!(
+        refused("from dekopon_subshell import run\nrun('fs put notes.md', stdin='text')"),
+        format!(
+            "TypeError: stdin must be None or dekopon_subshell.INHERIT. To give a command text, put it in the script: {put}\n"
+        )
+    );
+    assert_eq!(
+        refused("import sys; sys.stdin.read()"),
+        format!(
+            "AttributeError: module 'sys' has no attribute 'stdin' here, only exit, stdout and stderr. {cat} reads what was piped in\n"
+        )
+    );
+    let help = help();
+    assert!(help.contains(put) && help.contains(cat));
+
+    let pipe = b"piped rows\n".to_vec();
+    let script = format!(
+        "import dekopon_subshell\nfrom dekopon_subshell import run\ntext = '$HOME\\ncafé'\n{put}\nprint({cat}, end='')"
+    );
+    let output = python()
+        .stdin(pipe.clone())
+        .child(ChildScript {
+            script: "fs put NAME <<'END'\n$HOME\ncafé\nEND".into(),
+            ..ChildScript::default()
+        })
+        .child(ChildScript {
+            script: "cat".into(),
+            stdout: pipe.clone(),
+            ..ChildScript::default()
+        })
+        .call("python.eval", json!({"script": script}))
+        .unwrap();
+    assert_eq!(output.status, 0, "{}", output.stderr);
+    assert_eq!(output.stdout, pipe);
+    assert_eq!(output.children[1].stdin, ChildInput::Inherit(pipe));
+    // Replay the actual child script with an fs put that echoes its input.
+    let saved = Shell::new(0).child(&output.children[0].script);
+    assert_eq!(saved.status, 0);
+    assert_eq!(saved.stdout, "$HOME\ncafé\n".as_bytes());
+}
+
+#[test]
+fn the_example_in_help_runs() {
+    let help = help();
     let example: Vec<&str> = help
         .lines()
         .skip_while(|line| *line != "  import json, dekopon_subshell")
