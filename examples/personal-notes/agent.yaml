@@ -1,0 +1,6 @@
+apiVersion: dekopon.dev/v1alpha1
+kind: Agent
+metadata:
+  name: notebook
+spec:
+  description: Offline notes example

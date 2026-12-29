@@ -1,0 +1,57 @@
+apiVersion: dekopon.dev/brokerd/v1alpha1
+socketPath: broker.sock
+providers: [python-provider.wasm, turso-sql-provider.wasm]
+policiesPath: notes.cedar
+identities:
+  - uid: 1000
+    principal: console
+    actor: {type: service, principal: console}
+    attestor:
+      namespaces: ["drn:slack:user:t0000000:*"]
+principals:
+  reader-one:
+    subjects: ["drn:slack:user:t0000000:u0000001"]
+    groups: [readers]
+  reader-two:
+    subjects: ["drn:slack:user:t0000000:u0000002"]
+    groups: [readers]
+hostLimits:
+  fuel: 24000000000
+storage:
+  rootPath: storage
+  maxRootBytes: 2147483648
+  maxNamespaceBytes: 67108864
+  maxFileBytes: 16777216
+  maxOpenHandles: 256
+capabilities:
+  python:
+    capabilities:
+      python.eval:
+        constraints:
+          timeoutMs: 30000
+          http:
+            allowedHosts: [example.test]
+            allowedMethods: [GET]
+            maxRequests: 1
+            maxRequestBytes: 4096
+            maxResponseBytes: 65536
+      python.sqlite-eval:
+        constraints:
+          timeoutMs: 30000
+          storage:
+            interface: durable-files
+            access: read-write
+            namespace: notes
+            scope: instance
+            retention: {mode: keep}
+  turso:
+    capabilities:
+      turso.exec:
+        constraints:
+          timeoutMs: 30000
+          storage:
+            interface: durable-files
+            access: read-write
+            namespace: notes
+            scope: instance
+            retention: {mode: keep}

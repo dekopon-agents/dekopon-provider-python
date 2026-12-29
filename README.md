@@ -2,12 +2,14 @@
 
 A WebAssembly component with broker-granted HTTP and child-script execution exposing
 read-only `python.eval` and a separately authorized local-write `python.sqlite-eval`
-(backed by the shared fixed `main.db` namespace). It embeds **RustPython 0.5.0 exactly**, creates a fresh interpreter per call,
+(backed by `main.db` in the granted namespace). It embeds **RustPython 0.5.0 exactly**, creates a fresh interpreter per call,
 and writes the script's printed text to stdout. A Dekopon shell
 reaches it through the `python` command word. Version 0.10.1 adds `Connection.executemany` to `python sql`
 and keeps a comment-led `execute` write pending until `commit()`; 0.10.0 added broker-entropy `random`
 and `secrets`, invocation-clock UTC `datetime` and `statistics`. It exports `run-command` through
 the current provider world.
+
+[Try per-person notes with Python and Turso offline](#per-person-notes-with-python-and-turso).
 
 > **Release status: owner-approved.** The owner accepted the exact LGPL dependencies for this
 > standalone optional provider; this records a project policy choice, not attorney review. LGPL is
@@ -97,7 +99,7 @@ cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo deny --all-features check bans licenses sources advisories
 AR_wasm32_unknown_unknown=/opt/homebrew/opt/llvm/bin/llvm-ar bash ../provider-workflows/build.sh
 DEKOPON_PROVIDER_COMPONENT=$PWD/python-provider.wasm cargo test --locked --workspace
-# For optional SQL, copy provider-workflows/build.sh and add `--all-features` to its `cargo build` line;
+# For optional in-memory DataFusion queries, copy provider-workflows/build.sh and add `--all-features` to its `cargo build` line;
 # test against that distinct artifact with cargo test --locked --workspace --all-features.
 ```
 
@@ -197,18 +199,65 @@ checkpoint returns an error, stdout ends with this warning after the script's ou
 A refused multi-page write can stall inside the adapter until the broker stops it.
 In that case stdout can be empty even after a successful commit. Check the rows before retrying.
 
-Grant `storage` to
-`python.sqlite-eval` with `scope: agent` and `namespace: turso` to share data with
-`turso.exec`. In a deployed python.yaml with provider-level `http`, move that block under
-`python.eval:` before adding `python.sqlite-eval`; Dekopon refuses HTTP and storage
-constraints on one capability. Spawn is deliberately omitted from `python.sqlite-eval`:
-a child `turso exec` on the same namespace could wait on the parent's storage lock.
-An absent or null namespace instead selects Python-local storage. Existing `python.eval` grants cannot
-invoke SQL, and `python -c` still cannot import `sqlite3`. Every Dekopon crate in this
-tree, SDK, broker host and testkit included, is 0.133.0, and the component loads on a broker from
-0.128.0 on. The cross-provider storage test still verifies the checksum-pinned Turso
-0.7.0 release artifact. Deployment must supply the broker's owner-selected namespace binding.
-This component supplies no grant.
+## Per-person notes with Python and Turso
+
+The [offline exercise](examples/personal-notes/run.sh) uses Bash, `jq` and these
+releases, tested together on x86-64 Linux.
+
+1. Extract the [Dekopon v0.226.0](https://github.com/dekopon-agents/dekopon/releases/tag/v0.226.0)
+   archive for your platform and put its directory on `PATH` for `dekopon-brokerd` and
+   `dekopon-console`. The exercise needs a console with the `run` subcommand.
+2. Save `python-provider.wasm` from [Python v0.20.0](https://github.com/dekopon-agents/dekopon-provider-python/releases/tag/v0.20.0)
+   and `turso-sql-provider.wasm` from [Turso SQL v0.12.0](https://github.com/dekopon-agents/dekopon-provider-turso-sql/releases/tag/v0.12.0)
+   in the repository root. Python must declare `python.sqlite-eval` and import durable
+   files. The [standard build](#build) includes SQL without the optional `tables` feature.
+
+From the repository root, run the instance example unchanged.
+
+```sh
+DEKOPON_PROVIDER_COMPONENT="$PWD/python-provider.wasm" \
+DEKOPON_TURSO_COMPONENT="$PWD/turso-sql-provider.wasm" \
+bash examples/personal-notes/run.sh
+```
+
+Expect `ok` from `dekopon-brokerd check --materialized broker.yaml`, then an intentional
+refusal for a copy with only Turso changed to `scope: agent`. The last two lines are
+the rows returned by Turso for `reader-one` and `reader-two`, respectively.
+
+```text
+[["water the fern"]]
+[]
+```
+
+The script copies the [broker configuration](examples/personal-notes/broker.yaml),
+[Cedar policy](examples/personal-notes/notes.cedar), [agent](examples/personal-notes/agent.yaml)
+and Wasm files into a private temporary directory and sets the console UID to yours.
+It starts a disposable broker on a local socket. Both synthetic subjects can use both SQL
+actions through the same `notebook` agent, with no space mapping. No model or chat service
+is involved. The script removes the database on exit.
+
+For `reader-one`, `python sql` creates a table, inserts the note and calls `commit()`.
+A separate `turso 'SELECT body FROM note'` can now read it. The exercise issues
+`CREATE TABLE IF NOT EXISTS` before each read so the second person gets an empty result
+from a successful query. Run these commands separately. A child accessing the same database
+could wait on Python's storage lock.
+
+Copying just the namespace is insufficient. Both `python.sqlite-eval` and `turso.exec`
+need Cedar permission and matching `durable-files`, `read-write` grants. Here both use
+`namespace: notes`, `scope: instance` and `retention: {mode: keep}`. The broker keys the
+database by namespace, agent and principal. It rejects conflicting scopes or retention.
+
+- **Agent-wide notes** share rows across authorized principals on the same agent.
+  To opt in, use a separate configuration with `scope: agent` and `namespace: turso`
+  on **both** grants and matching retention. Changing scope selects a different store
+  and moves no rows. The exercise checks for per-person isolation.
+- **Python-local notes** use an omitted or null `namespace` on Python's storage grant.
+  The provider name then selects the namespace, so Turso's default store is separate.
+
+Keep `http` under `python.eval`, never at provider level where SQL would inherit it.
+Neither SQL action gets HTTP or child execution. The check warns that `python.eval`
+has no Cedar permit in this SQL-only example. Granting ordinary evaluation alone cannot
+authorize SQL or make `sqlite3` available to `python -c`.
 
 ## Running it
 
