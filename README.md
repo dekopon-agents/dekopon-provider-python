@@ -1,7 +1,7 @@
 # Dekopon Python provider
 
 A WebAssembly component with broker-granted HTTP and child-script execution exposing
-read-only `python.eval` and a separately authorized local-write `python.sqlite-eval`
+`python.eval` and a separately authorized `python.sqlite-eval`
 (backed by `main.db` in the granted namespace). It embeds **RustPython 0.5.0 exactly**, creates a fresh interpreter per call,
 and writes the script's printed text to stdout. A Dekopon shell
 reaches it through the `python` command word. Version 0.10.1 adds `Connection.executemany` to `python sql`
@@ -33,7 +33,7 @@ which succeed without HTTP or child-script grants.
 The SDK clocks back invocation-only `time` and UTC `datetime` readers. `random` and
 `secrets` read broker OS entropy; the VM hash seed stays fixed. `statistics` is available. Bare empty-linker Wasmtime cannot instantiate the component.
 
-Configure the broker's route/constraint set for `python.eval` with an explicit `http` grant:
+For scripts that fetch data, configure `python.eval` with an explicit `http` grant:
 `allowedHosts` (exact authorities, including effective nondefault port), `allowedMethods` (`GET`
 and/or `HEAD`), `maxRequests`, `maxRequestBytes`, and `maxResponseBytes`; keep
 `allowPlaintextLoopback: false` in production. Retain the fuel/memory/timeout/output profile below.
@@ -87,7 +87,7 @@ execution to compare the deployed crates.io JSON GET. It does not test Cedar pol
 
 ## Build
 
-Required versions are Rust 1.98.1, target `wasm32-unknown-unknown`, and wasm-tools 1.264.0. The
+Required versions are Rust 1.100.1, target `wasm32-unknown-unknown`, and wasm-tools 1.264.0. The
 component is generated and ignored; it must never be committed. Build, lint, dependency-policy,
 and component checks all run through the shared
 [`dekopon-agents/provider-workflows`](https://github.com/dekopon-agents/provider-workflows) CI
@@ -175,7 +175,7 @@ takes only a script, named by `-c`, `-`, or nothing at all when stdin is piped
 in — `python <<'EOF' … EOF` matches CPython's own read of a non-tty stdin when given no file.
 The script reader bounds bytes and validates UTF-8 only after authorization; `-c` retains stdin
 as program data rather than interpreting it as script. `python sql -c CODE` (or `python sql -`
-with piped input) proposes the separate local-write `python.sqlite-eval` grant. Only this
+with piped input) proposes `python.sqlite-eval`, which requires durable files. Only this
 capability can import `sqlite3`; `connect()` accepts no path or URI and uses the broker-owned
 `main.db`. `execute(sql, tuple_of_parameters)` supports None, bool, integer, float, text and
 bytes parameters; `executemany(sql, list_of_tuples)` runs one INSERT, UPDATE, DELETE or REPLACE
@@ -261,7 +261,9 @@ authorize SQL or make `sqlite3` available to `python -c`.
 
 ## Running it
 
-Use a Dekopon broker that links the published HTTP interface. The real-host smoke, protocol,
+Install the matching Dekopon 0.226.0 broker and clients before updating the component.
+With only `python.eval` configured and no `http` grant, check the broker configuration and
+run `python -c 'print(6 * 7)'` from the help. It should print `42`. The real-host smoke, protocol,
 resource and HTTP-grant suites all exercise the same shipped component:
 
 ```console
@@ -467,8 +469,8 @@ keys, multiple documents, non-finite/out-of-range numbers, and excess size/depth
 alias expansion. Timestamp-looking plain scalars such as `2025-02-03` remain strings.
 
 This is RustPython 0.5.0 with the tested module/value subset, not CPython conformance, arbitrary
-stdlib/package compatibility or pip. `python.eval` is read-only and has no persistence;
-separately granted `python.sqlite-eval` persists bounded SQL in broker-owned `main.db`.
+stdlib/package compatibility or pip. Only the separately granted `python.sqlite-eval`
+can persist SQL in broker-owned `main.db`.
 
 ## Denied authority and determinism
 
@@ -502,7 +504,7 @@ Formatting, clippy, `cargo deny`, the reproducible component build, and the test
 gated by the shared `ci / validate` workflow rather than local scripts; see [Build](#build) for
 the local build and test commands. Component tests require `DEKOPON_PROVIDER_COMPONENT` and fail
 when it is unset; their contract assertions require `python3` and the pinned `wasm-tools`.
-`tests/storage_shared.rs` also loads the Turso SQL v0.7.0 release component: with
+`tests/storage_shared.rs` also loads the Turso SQL v0.12.0 release component: with
 `DEKOPON_TURSO_COMPONENT` unset it fetches the release asset with `curl` and fails unless its
 SHA-256 matches the pinned sidecar digest. Set the variable to test an unreleased Turso build.
 

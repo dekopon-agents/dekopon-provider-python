@@ -121,6 +121,7 @@ impl Shell {
             script: script.to_owned(),
             status: child.exit_code.get(),
             stdout: child.output,
+            stderr: child.stderr,
             ..ChildScript::default()
         }
     }
@@ -156,8 +157,12 @@ fn children(scripts: &[&str], mut run: impl FnMut(&str) -> ChildScript) -> Vec<C
 fn threads() -> ShellThreads {
     static RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
         let tests = std::env::current_exe().unwrap();
-        let worker = tests.ancestors().nth(2).unwrap();
-        let worker = worker.join("examples/script-process");
+        let worker = tests
+            .ancestors()
+            .find(|dir| dir.ends_with("build"))
+            .expect("Cargo test build directory")
+            .with_file_name("examples")
+            .join("script-process");
         assert!(worker.exists(), "run cargo build --example script-process");
         dekopon_shell::set_worker_executable(worker).unwrap();
         tokio::runtime::Runtime::new().unwrap()
@@ -293,6 +298,8 @@ impl JobControl for Shell {
             let completion = started.seed().completion.clone();
             let ran = started.run(&shell, &tree);
             let result = Arc::new(JobResult {
+                failed_commands: ran.failed_commands.continued,
+                subagents: Vec::new(),
                 outcome: if ran.exit_code == ExitCode::SUCCESS {
                     JobOutcome::Succeeded
                 } else {
@@ -320,6 +327,7 @@ impl JobControl for Shell {
     fn room(&self, tree: &TreeContext) -> JobRoom {
         let running = self.update(|seen| seen.running());
         JobRoom {
+            helpers: String::new(),
             free: self.slots - running,
             maximum: self.slots,
             runtime: tree.remaining(),
@@ -419,43 +427,44 @@ fn each_script_keeps_its_own_result_with_many_slots_with_one_and_with_none() {
         "echo x >run_all_out_0; cat run_all_out_0",
     ];
     let small = [
-        "one\n",
-        "no newline",
-        "out\nerr\n",
-        "3\n3 3 0 3 0\n",
-        "dekopon-shell: nosuchword: command not found\n",
-        "$HOME `x`\n",
-        "dekopon-shell: command failed with status 1 and `set -e` is on\n",
-        "dekopon-shell: arithmetic division by zero\n",
-        "x\n",
-        "x\n",
-        "x\n",
+        (3, "one\n", ""),
+        (0, "", ""),
+        (0, "", ""),
+        (0, "no newline\n", ""),
+        (1, "out\n", "err\n"),
+        (0, "3\n3 3 0 3 0\n", ""),
+        (127, "", "dekopon-shell: nosuchword: command not found\n"),
+        (0, "$HOME `x`\n", ""),
+        (
+            1,
+            "",
+            "dekopon-shell: command failed with status 1 and `set -e` is on\n",
+        ),
+        (1, "", "dekopon-shell: arithmetic division by zero\n"),
+        (0, "x\n", ""),
+        (0, "x\n", ""),
+        (0, "x\n", ""),
     ];
-    // `run_all` ends the line of "no newline".
-    let room = STDOUT_BYTES - 1 - small.map(str::len).iter().sum::<usize>();
-    let expected = json!([
-        [3, small[0], "", false],
-        [0, room, "", true],
-        [0, "", "", false],
-        [0, "", "", false],
-        [0, "no newline\n", "", false],
-        [1, small[2], "", false],
-        [0, small[3], "", false],
-        [127, small[4], "", false],
-        [0, small[5], "", false],
-        [1, small[6], "", false],
-        [1, small[7], "", false],
-        [0, small[8], "", false],
-        [0, small[9], "", false],
-        [0, small[10], "", false]
-    ]);
     std::thread::scope(|scope| {
         for slots in [20, 6, 1, 0] {
-            let (scripts, expected) = (&scripts, &expected);
+            let scripts = &scripts;
             scope.spawn(move || {
+                // Joined jobs redirect stderr into stdout. A standalone child keeps it separate.
+                let mut room = STDOUT_BYTES;
+                let mut expected = Vec::new();
+                for (status, out, err) in small {
+                    let (stdout, stderr) = if slots == 0 {
+                        (out.to_owned(), err)
+                    } else {
+                        (format!("{out}{err}"), "")
+                    };
+                    room -= stdout.len();
+                    expected.push(json!([status, stdout, stderr, false]));
+                }
+                expected.insert(1, json!([0, room, "", true]));
                 assert_eq!(
                     Shell::new(slots).run_all(scripts),
-                    *expected,
+                    Value::Array(expected),
                     "{slots} slots"
                 );
             });
@@ -473,14 +482,14 @@ fn a_script_that_does_not_parse_fails_alone() {
         // The two after it still share one child.
         assert!(slots == 0 || children.last().unwrap().script.contains("echo c\n"));
         let ran = python(&scripts, children);
-        let error = ran[1][1].as_str().unwrap();
-        assert!(error.starts_with("dekopon-shell: syntax error:"), "{error}");
-        let room = STDOUT_BYTES - "a\nc\n".len() - error.len();
+        let error = ran[1][2].as_str().unwrap();
+        assert!(error.starts_with("dekopon-shell: syntax error:"), "{ran}");
+        let room = STDOUT_BYTES - "a\nc\n".len();
         assert_eq!(
             ran,
             json!([
                 [3, "a\n", "", false],
-                [2, error, "", false],
+                [2, "", error, false],
                 [0, room, "", true],
                 [0, "c\n", "", false]
             ])
@@ -496,8 +505,8 @@ fn a_stray_quote_does_not_close_in_another_script() {
         let ran = shell.run_all(&[&open, "echo b", &close]);
         for (n, one) in [(0, &ran[0]), (2, &ran[2])] {
             assert_eq!(one[0], 2, "{quote} {n}: {one}");
-            let error = one[1].as_str().unwrap();
-            assert!(error.starts_with("dekopon-shell: syntax error:"), "{error}");
+            let error = one[2].as_str().unwrap();
+            assert!(error.starts_with("dekopon-shell: syntax error:"), "{ran}");
         }
         assert_eq!(ran[1], json!([0, "b\n", "", false]), "{quote}");
     }
@@ -512,13 +521,13 @@ fn a_here_document_left_open_does_not_run_another_script_twice() {
     for slots in [6, 1, 0] {
         let shell = Shell::new(slots);
         let ran = shell.run_all(&scripts);
-        let error = ran[1][1].as_str().unwrap();
-        assert!(error.contains("unterminated here-document"), "{error}");
+        let error = ran[1][2].as_str().unwrap();
+        assert!(error.contains("unterminated here-document"), "{ran}");
         assert_eq!(
             ran,
             json!([
                 [0, "met 1\n", "", false],
-                [2, error, "", false],
+                [2, "", error, false],
                 [0, "met 3\n", "", false],
                 [0, "met 4\n", "", false]
             ]),
@@ -593,8 +602,13 @@ fn a_call_budget_that_runs_out_keeps_every_result_that_finished() {
         assert_eq!(count(&ran, "met x\n"), calls, "{slots} slots: {ran}");
         let spent =
             format!("dekopon-shell: the turn's capability-call budget of {calls} is spent\n");
-        let failed = json!([2, spent, "", false]);
-        let others = ran.as_array().unwrap().iter().filter(|one| **one == failed);
+        let joined = json!([2, spent, "", false]);
+        let alone = json!([2, "", spent, false]);
+        let others = ran
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|one| **one == joined || **one == alone);
         assert_eq!(others.count(), scripts - calls, "{slots} slots: {ran}");
         // None ran twice.
         assert_eq!(shell.update(|seen| seen.started), calls, "{slots} slots");
@@ -612,12 +626,19 @@ fn a_script_the_shell_ends_early_says_why_and_leaves_the_others_whole() {
             scope.spawn(move || {
                 let ran = Shell::new(slots).run_all(scripts);
                 assert_eq!(count(&ran, "b\n"), 7, "{slots} slots: {ran}");
-                let error = ran[6][1].as_str().unwrap();
+                let error = if slots == 0 {
+                    assert_eq!(ran[6][1], "a\n");
+                    ran[6][2].as_str().unwrap()
+                } else {
+                    assert_eq!(ran[6][2], "");
+                    ran[6][1].as_str().unwrap().strip_prefix("a\n").unwrap()
+                };
                 assert!(
-                    error.starts_with("a\ndekopon-shell: step budget exhausted"),
-                    "{slots} slots: {error}"
+                    error.starts_with("dekopon-shell: step budget exhausted"),
+                    "{slots} slots: {ran}"
                 );
-                assert_eq!(ran[6], json!([2, error, "", false]), "{slots} slots");
+                assert_eq!(ran[6][0], 2);
+                assert_eq!(ran[6][3], false);
             });
         }
     });
@@ -643,12 +664,20 @@ fn a_shell_that_runs_out_of_room_keeps_what_it_had_printed_and_runs_nothing_twic
     let big = format!("meet 0 x; big {}", 60 * 1024 * 1024);
     let shell = Shell::new(6);
     let ran = shell.run_all(&["echo a", &big, &big, &big, &big, &big]);
-    assert_eq!(ran[0], json!([0, "a\n", "", false]));
+    // The parent shell's stderr accompanies every result, even one it finished printing.
+    let error = ran[0][2].as_str().unwrap();
+    assert!(
+        error.starts_with("dekopon-shell: the script needed more than 256 MiB of memory"),
+        "{ran}"
+    );
+    assert_eq!(ran[0], json!([0, "a\n", error, false]));
     for n in 1..6 {
         assert_eq!(ran[n][0], 2, "{ran}");
         assert!(
             ran[n][2]
                 .as_str()
+                .unwrap()
+                .strip_prefix(error)
                 .unwrap()
                 .starts_with("run_all: the shell stopped")
         );

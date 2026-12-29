@@ -36,9 +36,9 @@ JSON errors report status and position or a limit, without quoting the body. Bin
 content stays bytes; text decodes UTF-8 with replacement. Printed text is bounded as described below.
 Data failures may follow successful network requests and do not imply rollback. Resource traps stay host errors.
 
-There is one component, `python-provider.wasm`, with read-only `python.eval` and a
-separate local-write `python.sqlite-eval` capability (using broker-owned durable files),
-and command word `python`. `tests/component_contract.rs` validates the
+The component `python-provider.wasm` exposes two capabilities through the command word
+`python`. HTTP is optional for `python.eval`. The separately authorized
+`python.sqlite-eval` requires broker-owned durable files. `tests/component_contract.rs` validates the
 decoded component imports, rejecting WASI and the old provider world.
 Componentizer adapter imports are internal to the validated component. Corresponding-source,
 SBOM and shared byte reproduction cover this combined component.

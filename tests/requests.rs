@@ -94,10 +94,19 @@ fn broker_denies_without_http_grant_and_next_invocation_remains_isolated() {
             let real_denial = Harness::<PythonProvider>::get(component().unwrap())
                 .call("python.eval", program("https://crates.io"))
                 .expect_err("the broker denies HTTP without a grant");
-            let dekopon_provider_sdk_testkit::HarnessError::Invocation(failure) = real_denial
-            else {
+            let HarnessError::Invocation(failure) = real_denial else {
                 panic!("expected broker invocation failure: {real_denial:?}");
             };
+            assert!(
+                matches!(
+                    failure.error.as_ref(),
+                    BrokerHostError::HostCallRejected {
+                        reason: HostCallRejection::Http(PolicyViolation::Denied(_)),
+                        ..
+                    }
+                ),
+                "{failure:?}"
+            );
             assert!(
                 failure.http_calls.is_empty(),
                 "no HTTP transport call without grant: {failure:?}"

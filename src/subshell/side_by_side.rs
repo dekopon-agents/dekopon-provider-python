@@ -156,7 +156,8 @@ done
         let (open, close) = brackets(n);
         // `true` is there for a script that is empty or only a comment. Output past the limit is
         // dropped in the job, because the parent holds what every job wrote. A script that ends
-        // with `exit` skips that, and so does more than the job could copy.
+        // with `exit` skips that, and so does more than the job could copy. Clear the shell's
+        // job announcement before wait delivers the job's diagnostics to the same file.
         _ = write!(
             script,
             r#"jobs 2>{own}_room >/dev/null
@@ -174,7 +175,8 @@ cat {own}_cut >{own}_out_{n}
 : >{own}_cut
 fi
 exit ${own}_status
-{close}}} & }} >{own}_end_{n} 2>/dev/null
+{close}}} & }} >{own}_end_{n} 2>&1
+: >{own}_end_{n}
 {own}_jobs[{n}]=$!
 {own}_count={}
 "#,

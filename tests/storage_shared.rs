@@ -10,19 +10,19 @@ use dekopon_broker_host::{
     asset::AssetInputs,
 };
 use dekopon_capability::{
-    EffectKind, ExecutionConstraints, ProposedInvocation, StorageAccess, StorageConstraints,
-    StorageInterface, StorageScope, broker::AuthorizationGate,
+    ExecutionConstraints, ProposedInvocation, StorageAccess, StorageConstraints, StorageInterface,
+    StorageScope, broker::AuthorizationGate,
 };
-use dekopon_core::{Actor, AgentId, CapabilityId, InvocationId, ProviderId, RiskLevel, TraceId};
+use dekopon_core::{Actor, AgentId, CapabilityId, InvocationId, ProviderId, TraceId};
 use dekopon_storage_host::{StorageGrant, StorageGrantRequest, StorageHost, StorageLimits};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering};
 static INVOCATION: AtomicU64 = AtomicU64::new(0);
 
 // Turso SQL's release workflow builds and attests this asset; the digest is its .sha256 sidecar.
-const TURSO_RELEASE_URL: &str = "https://github.com/dekopon-agents/dekopon-provider-turso-sql/releases/download/v0.7.0/turso-sql-provider.wasm";
+const TURSO_RELEASE_URL: &str = "https://github.com/dekopon-agents/dekopon-provider-turso-sql/releases/download/v0.12.0/turso-sql-provider.wasm";
 const TURSO_RELEASE_SHA256: &str =
-    "5242f5441f41db7e84a763bcaffcb8e5b02e03035ca548d671a549a6a3fd2f40";
+    "23bd97b1975175068f5b64a541c061b7501d5659264a406048faeb35a9fbcd7a";
 
 fn sha256_hex(path: &std::path::Path) -> std::io::Result<String> {
     use sha2::Digest;
@@ -73,6 +73,14 @@ fn turso_component() -> TestResult<std::path::PathBuf> {
         .as_ref()
         .cloned()
         .map_err(|error| format!("load released Turso SQL component: {error}").into())
+}
+
+fn storage_tempdir() -> std::io::Result<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt;
+
+    tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
 }
 
 fn grant(
@@ -303,12 +311,6 @@ fn storage_set(
 ) -> TestResult<ConstraintSet> {
     Ok(ConstraintSet {
         provider: provider.parse()?,
-        effect: EffectKind::LocalWrite,
-        risk: if provider == "python" {
-            RiskLevel::High
-        } else {
-            RiskLevel::Medium
-        },
         egress_profile: None,
         constraints: ExecutionConstraints {
             storage: Some(StorageConstraints {
@@ -352,7 +354,7 @@ fn broker_load(
 #[tokio::test(flavor = "multi_thread")]
 async fn broker_config_load_checks_local_null_invalid_and_conflicting_namespaces() -> TestResult<()>
 {
-    let root = tempfile::tempdir().unwrap();
+    let root = storage_tempdir()?;
     let host = StorageHost::open(
         root.path().canonicalize().unwrap().join("storage"),
         StorageLimits::default(),
@@ -470,7 +472,7 @@ async fn broker_config_load_checks_local_null_invalid_and_conflicting_namespaces
 
 #[tokio::test(flavor = "multi_thread")]
 async fn built_python_and_turso_cross_read_persisted_rows_both_directions() -> TestResult<()> {
-    let root = tempfile::tempdir().unwrap();
+    let root = storage_tempdir()?;
     let host = StorageHost::open(
         root.path().canonicalize().unwrap().join("storage"),
         StorageLimits::default(),
@@ -725,7 +727,7 @@ async fn built_python_and_turso_cross_read_persisted_rows_both_directions() -> T
 
 #[tokio::test(flavor = "multi_thread")]
 async fn sqlite_eval_supports_broker_entropy_utc_datetime_and_statistics() -> TestResult<()> {
-    let root = tempfile::tempdir().unwrap();
+    let root = storage_tempdir()?;
     let host = StorageHost::open(
         root.path().canonicalize().unwrap().join("storage"),
         StorageLimits::default(),
@@ -794,7 +796,7 @@ async fn sqlite_eval_supports_broker_entropy_utc_datetime_and_statistics() -> Te
 
 #[tokio::test(flavor = "multi_thread")]
 async fn executemany_writes_all_or_nothing_and_turso_reads_the_rows() -> TestResult<()> {
-    let root = tempfile::tempdir().unwrap();
+    let root = storage_tempdir()?;
     let host = StorageHost::open(
         root.path().canonicalize().unwrap().join("storage"),
         StorageLimits::default(),
@@ -940,7 +942,7 @@ async fn executemany_writes_all_or_nothing_and_turso_reads_the_rows() -> TestRes
 
 #[tokio::test(flavor = "multi_thread")]
 async fn engine_errors_and_provider_limits_are_distinct() -> TestResult<()> {
-    let root = tempfile::tempdir()?;
+    let root = storage_tempdir()?;
     let host = StorageHost::open(
         root.path().canonicalize()?.join("storage"),
         StorageLimits::default(),
@@ -1027,7 +1029,7 @@ ValueError SQL statement exceeds 64 parameters (got 65)
 #[tokio::test(flavor = "multi_thread")]
 async fn checkpoint_refusal_preserves_output_and_warns_against_repeating_commits() -> TestResult<()>
 {
-    let root = tempfile::tempdir()?;
+    let root = storage_tempdir()?;
     let host = StorageHost::open(
         root.path().canonicalize()?.join("storage"),
         StorageLimits {

@@ -21,7 +21,7 @@ a linear-memory bound, and a per-memory cap is not a container-RSS or aggregate-
 
 The separately authorized `python.sqlite-eval` capability reads and writes broker-owned
 `main.db` in the granted namespace. Other providers with access to that namespace can
-read committed changes. The read-only `python.eval` capability cannot import `sqlite3`.
+read committed changes. The `python.eval` capability cannot import `sqlite3`.
 
 No WASI, OS process or socket import is present. Spawn invokes a Dekopon child
 shell script on the same invocation authority, not an OS process import; it supplies no

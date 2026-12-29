@@ -394,7 +394,7 @@ dependencies = [
  "arrow-select",
  "chrono",
  "half",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "itoa",
  "lexical-core",
  "memchr",
@@ -604,6 +604,118 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
+name = "aws-credential-types"
+version = "1.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "60b269bb580b71471e58925320df40a5d1ab49d2f07ba4dd48ba003c0843de1e"
+dependencies = [
+ "aws-smithy-async",
+ "aws-smithy-runtime-api",
+ "aws-smithy-types",
+ "zeroize",
+]
+
+[[package]]
+name = "aws-sigv4"
+version = "1.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "61efaa25dde309361451c100d785fc8c5b432db28438f445f4ebc895c879ea1d"
+dependencies = [
+ "aws-credential-types",
+ "aws-smithy-http",
+ "aws-smithy-runtime-api",
+ "aws-smithy-types",
+ "bytes",
+ "form_urlencoded",
+ "hex",
+ "hmac 0.13.0",
+ "http",
+ "percent-encoding",
+ "sha2 0.11.0",
+ "time",
+ "tracing",
+]
+
+[[package]]
+name = "aws-smithy-async"
+version = "1.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "de681a9df7ff79823b759ee17061076ec049cd61a8fa28ece4293d89c9f6964e"
+dependencies = [
+ "futures-util",
+ "pin-project-lite",
+ "tokio",
+]
+
+[[package]]
+name = "aws-smithy-http"
+version = "0.64.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eb4d561afc9a2adcbf92fdfe5c823f0acc9aa5f7e0c70deeb4dd1fa65588cfc9"
+dependencies = [
+ "aws-smithy-runtime-api",
+ "aws-smithy-types",
+ "bytes",
+ "bytes-utils",
+ "futures-core",
+ "futures-util",
+ "http",
+ "http-body",
+ "http-body-util",
+ "percent-encoding",
+ "pin-project-lite",
+ "tracing",
+]
+
+[[package]]
+name = "aws-smithy-runtime-api"
+version = "1.23.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "224f2e3029773af6118a427bb8a560a7ffce7f8aa6cf20f839f79b899a193bcb"
+dependencies = [
+ "aws-smithy-async",
+ "aws-smithy-runtime-api-macros",
+ "aws-smithy-types",
+ "bytes",
+ "http",
+ "pin-project-lite",
+ "tokio",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
+name = "aws-smithy-runtime-api-macros"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ce237f890a2283c9b328955c3b0918d2d5bf66a1cb6ceccd36a0047246fbc6e6"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "aws-smithy-types"
+version = "1.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e52212b541faf7ffe306b121fa33c34e4f5043cb61ce9e185d0af5a7c7bf3505"
+dependencies = [
+ "base64-simd",
+ "bytes",
+ "bytes-utils",
+ "http",
+ "http-body",
+ "http-body-util",
+ "indexmap 2.15.0",
+ "itoa",
+ "pin-project-lite",
+ "ryu",
+ "serde",
+ "time",
+]
+
+[[package]]
 name = "axum"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -660,6 +772,16 @@ name = "base64"
 version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
+
+[[package]]
+name = "base64-simd"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "339abbe78e73178762e23bea9dfd08e697eb3f3301cd4be981c0f78ba5859195"
+dependencies = [
+ "outref",
+ "vsimd",
+]
 
 [[package]]
 name = "bigdecimal"
@@ -840,6 +962,16 @@ name = "bytes"
 version = "1.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
+
+[[package]]
+name = "bytes-utils"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7dafe3a8757b027e2be6e4e5601ed563c55989fcf1546e933c66c8eb3a058d35"
+dependencies = [
+ "bytes",
+ "either",
+]
 
 [[package]]
 name = "bzip2"
@@ -1059,6 +1191,12 @@ checksum = "bde03770d3df201d4fb868f2c9c59e66a3e4e2bd06692a0fe701e7103c7e84d4"
 dependencies = [
  "error-code",
 ]
+
+[[package]]
+name = "cmov"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
 name = "cobs"
@@ -1436,6 +1574,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctutils"
+version = "0.4.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "46e5308b8efe0682b61acf9a49226e64aadfad52dfe9d6e21566550b0bc3ae13"
+dependencies = [
+ "cmov",
+]
+
+[[package]]
 name = "darling"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1524,7 +1671,7 @@ dependencies = [
  "datafusion-sql",
  "futures",
  "getrandom 0.3.4",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "itertools 0.15.0",
  "log",
  "object_store",
@@ -1595,7 +1742,7 @@ dependencies = [
  "foldhash 0.2.0",
  "half",
  "hashbrown 0.17.1",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "itertools 0.15.0",
  "libc",
  "log",
@@ -1758,7 +1905,7 @@ dependencies = [
  "datafusion-functions-aggregate-common",
  "datafusion-functions-window-common",
  "datafusion-physical-expr-common",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "itertools 0.15.0",
  "serde_json",
  "sqlparser",
@@ -1771,7 +1918,7 @@ source = "git+https://github.com/dekopon-agents/datafusion.git?rev=a07792dfe6246
 dependencies = [
  "arrow",
  "datafusion-common",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "itertools 0.15.0",
 ]
 
@@ -1918,7 +2065,7 @@ dependencies = [
  "datafusion-expr",
  "datafusion-expr-common",
  "datafusion-physical-expr",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "itertools 0.15.0",
  "log",
  "regex",
@@ -1939,7 +2086,7 @@ dependencies = [
  "datafusion-physical-expr-common",
  "half",
  "hashbrown 0.17.1",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "itertools 0.15.0",
  "parking_lot 0.12.5",
  "petgraph 0.8.3",
@@ -1970,7 +2117,7 @@ dependencies = [
  "datafusion-common",
  "datafusion-expr-common",
  "hashbrown 0.17.1",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "itertools 0.15.0",
  "parking_lot 0.12.5",
  "pin-project",
@@ -2018,7 +2165,7 @@ dependencies = [
  "futures",
  "half",
  "hashbrown 0.17.1",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "itertools 0.15.0",
  "log",
  "num-traits",
@@ -2068,7 +2215,7 @@ dependencies = [
  "datafusion-common",
  "datafusion-expr",
  "datafusion-functions-nested",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "log",
  "regex",
  "sqlparser",
@@ -2107,9 +2254,9 @@ dependencies = [
 
 [[package]]
 name = "dekopon-broker"
-version = "0.133.0"
+version = "0.226.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "019b48b19327eee3d12ad2f1803d7a9967dc1da58bd748ac990f209830a7d1e1"
+checksum = "0ca79ae0d5c9a747f2871381e59394252ce0fb73ca53568daef7270adefabb2f"
 dependencies = [
  "async-trait",
  "dekopon-broker-host",
@@ -2133,9 +2280,9 @@ dependencies = [
 
 [[package]]
 name = "dekopon-broker-host"
-version = "0.133.0"
+version = "0.226.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fbe1cf4ae6449b74a3df4ceaf7c8e2a3f87356a0d50ccdb291c0287eaa96d74d"
+checksum = "4c1b8fe2f017fb6a084794107b205769cf9914c6dd8369678a0a51abf0ff9f84"
 dependencies = [
  "dekopon-broker-protocol",
  "dekopon-capability",
@@ -2160,9 +2307,9 @@ dependencies = [
 
 [[package]]
 name = "dekopon-broker-protocol"
-version = "0.133.0"
+version = "0.226.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b94ac6ab3b7be6f3255d62f184a55cbe02cc3f52485f85f4f957b0b8957de180"
+checksum = "dc8330b33a46d7a0bbaada6925943a9003ccbfc90e8cc0c98538c176e2fe27d6"
 dependencies = [
  "base64 0.23.1",
  "dekopon-capability",
@@ -2181,9 +2328,9 @@ dependencies = [
 
 [[package]]
 name = "dekopon-capability"
-version = "0.133.0"
+version = "0.226.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3e379f40f66162931898d48eb627661f4be5a702cc8c8a363896daf7b4b7cbfe"
+checksum = "1d5249fcd3fef5b81fbbe6c6f79fb0ed15edbe5e3607bf599bd4a28131da0da8"
 dependencies = [
  "dekopon-core",
  "serde",
@@ -2193,9 +2340,9 @@ dependencies = [
 
 [[package]]
 name = "dekopon-concurrency"
-version = "0.133.0"
+version = "0.226.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a0fc02b9fe70423f25bc69387e442501a95927c0a673e54968816f3721ddedc"
+checksum = "3555fb5d8def976ea3289eabcdba063d2d9df90208ceb47cffdebfefd1ee4490"
 dependencies = [
  "dekopon-core",
  "parking_lot 0.13.0",
@@ -2206,30 +2353,33 @@ dependencies = [
 
 [[package]]
 name = "dekopon-core"
-version = "0.133.0"
+version = "0.226.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a27e63d8acde8a1933651813ccc7c99ed09f4fec1bc9ca317f90fb55d5d83d9c"
+checksum = "e2b14950dbad6aeea2e933eed7908843dbb4d89e2ce7686e2bcc672a9006d08a"
 dependencies = [
  "base64 0.23.1",
  "libc",
  "parking_lot 0.13.0",
+ "percent-encoding",
  "rustix",
  "rustls",
  "serde",
  "serde_json",
- "serde_yaml_ng",
  "tempfile",
  "thiserror",
  "tokio",
+ "yaml_serde",
 ]
 
 [[package]]
 name = "dekopon-http-host"
-version = "0.133.0"
+version = "0.226.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61a7dee43596cfddf7e41ad3239a6278fab6644e1eeef50d3bd002937c4d59cc"
+checksum = "2fad9caeb881b7998e209bf33c3cdeb99f501dee41e323073185e1b73a65f6bd"
 dependencies = [
  "aho-corasick",
+ "aws-credential-types",
+ "aws-sigv4",
  "base64 0.23.1",
  "bytes",
  "dekopon-capability",
@@ -2237,12 +2387,15 @@ dependencies = [
  "dekopon-core",
  "dekopon-telemetry",
  "flate2",
+ "futures-util",
  "http",
  "http-body",
+ "humantime",
  "hyper",
  "parking_lot 0.13.0",
  "percent-encoding",
  "reqwest",
+ "roxmltree",
  "serde",
  "serde_json",
  "sha2 0.11.0",
@@ -2254,12 +2407,11 @@ dependencies = [
 
 [[package]]
 name = "dekopon-policy"
-version = "0.133.0"
+version = "0.226.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d50d42630b81092e7d268ceb62715652dbf980dcfd6375f42c26fd8b77ee0e9c"
+checksum = "93891edd7c728312e92e3c4815b7599650ac2eed7bc2b0c87ef2242f4d77d3a1"
 dependencies = [
  "cedar-policy",
- "dekopon-capability",
  "dekopon-core",
  "miette",
  "percent-encoding",
@@ -2271,9 +2423,9 @@ dependencies = [
 
 [[package]]
 name = "dekopon-process"
-version = "0.133.0"
+version = "0.226.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e61acc4b4c526c2bceeec7ea4bd1c66b83b3118e1e15871cbddc31ad6a854e5f"
+checksum = "1b4f732d0594731547848219a261edeedc519f97165f29190ab73bbc6a505976"
 dependencies = [
  "dekopon-concurrency",
  "dekopon-core",
@@ -2283,12 +2435,11 @@ dependencies = [
 
 [[package]]
 name = "dekopon-provider-sdk"
-version = "0.133.0"
+version = "0.226.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0405285375964879a19f8f20c37f5281604f0c4161cb1f3adb045a3c5921091c"
+checksum = "a21814d01cded60e28ca6d0809eb905db7c0187f097908521eb3a4b3714a6ef2"
 dependencies = [
  "clap",
- "dekopon-capability",
  "dekopon-core",
  "schemars 1.2.2",
  "serde",
@@ -2299,9 +2450,9 @@ dependencies = [
 
 [[package]]
 name = "dekopon-provider-sdk-testkit"
-version = "0.133.0"
+version = "0.226.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cd403697a57f61200c14793e5e9555ee1aa32a789af98663773e60aa42f29eb2"
+checksum = "7c888985d4e6a0837481f327a2ec0146d093d09753d492df03521970c636b274"
 dependencies = [
  "axum",
  "dekopon-broker-host",
@@ -2367,9 +2518,9 @@ dependencies = [
 
 [[package]]
 name = "dekopon-shell"
-version = "0.133.0"
+version = "0.226.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "689f80f6e980df9fda5d410ef6519318610dc02833c6ef96f2deaecbfa0a9ece"
+checksum = "7ddf6cfb6e8c1cb3d5ff44641cb1f718e37f4901098b19a915ea70c19ebf87ac"
 dependencies = [
  "base64 0.23.1",
  "cap",
@@ -2378,11 +2529,15 @@ dependencies = [
  "dekopon-concurrency",
  "dekopon-core",
  "dekopon-process",
+ "getrandom 0.4.3",
+ "hifijson",
  "humantime",
+ "indexmap 2.15.0",
  "jaq-core",
  "jaq-json",
  "jaq-std",
  "regex-bites",
+ "regex-syntax",
  "rustix",
  "serde",
  "serde_json",
@@ -2397,9 +2552,9 @@ dependencies = [
 
 [[package]]
 name = "dekopon-storage-host"
-version = "0.133.0"
+version = "0.226.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b46f425f9cb6b7640f6537aac7075f693e32a6368abf92b4beeb5658a0bbf7d"
+checksum = "c1c9550eff084ab5dd4d16aaaec94fccfa9e89015425663b758576f45906580d"
 dependencies = [
  "dekopon-capability",
  "dekopon-concurrency",
@@ -2416,9 +2571,9 @@ dependencies = [
 
 [[package]]
 name = "dekopon-telemetry"
-version = "0.133.0"
+version = "0.226.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1b2e1f3bc93ab539b0633ed97cdf117829d4b9fd9cea110753724710c49c792c"
+checksum = "991ea2e5078366179d948f1d39583c50ba22474815745fafdae262f412a960be"
 dependencies = [
  "opentelemetry",
  "parking_lot 0.13.0",
@@ -2430,7 +2585,7 @@ dependencies = [
 [[package]]
 name = "dekopon-turso-sql-io"
 version = "0.7.0"
-source = "git+https://github.com/dekopon-agents/dekopon-provider-turso-sql?rev=afc9b1c0f07350613a00bd0551559481ed656d5b#afc9b1c0f07350613a00bd0551559481ed656d5b"
+source = "git+https://github.com/dekopon-agents/dekopon-provider-turso-sql?rev=b43c8ba1e00836d68e25a84c147387f3281fe057#b43c8ba1e00836d68e25a84c147387f3281fe057"
 dependencies = [
  "dekopon-provider-sdk",
  "turso_core",
@@ -2490,6 +2645,7 @@ dependencies = [
  "block-buffer 0.12.1",
  "const-oid",
  "crypto-common 0.2.2",
+ "ctutils",
 ]
 
 [[package]]
@@ -2936,7 +3092,7 @@ checksum = "0bf7f043f89559805f8c7cacc432749b2fa0d0a0a9ee46ce47164ed5ba7f126c"
 dependencies = [
  "fnv",
  "hashbrown 0.16.1",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "stable_deref_trait",
 ]
 
@@ -2982,7 +3138,7 @@ dependencies = [
  "futures-core",
  "futures-sink",
  "http",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "slab",
  "tokio",
  "tokio-util",
@@ -3090,6 +3246,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
 dependencies = [
  "digest 0.10.7",
+]
+
+[[package]]
+name = "hmac"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
+dependencies = [
+ "digest 0.11.3",
 ]
 
 [[package]]
@@ -3447,9 +3612,9 @@ dependencies = [
 
 [[package]]
 name = "indexmap"
-version = "2.14.0"
+version = "2.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d466e9454f08e4a911e14806c24e16fba1b4c121d1ea474396f396069cf949d9"
+checksum = "79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78"
 dependencies = [
  "equivalent",
  "hashbrown 0.17.1",
@@ -3550,14 +3715,13 @@ dependencies = [
  "bytes",
  "foldhash 0.1.5",
  "hifijson",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "jaq-core",
  "jaq-std",
  "num-bigint 0.4.8",
  "num-traits",
  "ryu",
  "self_cell",
- "serde_core",
 ]
 
 [[package]]
@@ -3848,6 +4012,12 @@ name = "libm"
 version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
+
+[[package]]
+name = "libyaml-rs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2e126dda6f34391ab7b444f9922055facc83c07a910da3eb16f1e4d9c45dc777"
 
 [[package]]
 name = "libz-rs-sys"
@@ -4474,7 +4644,7 @@ checksum = "dd229a0361b9d0d4396176e02d65897f487eebeab7caa6d443855ee152ca0b9c"
 dependencies = [
  "crc32fast",
  "hashbrown 0.17.1",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "memchr",
 ]
 
@@ -4566,8 +4736,14 @@ version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f7476a5b122ff1fce7208e7ee9dccd0a516e835f5b8b19b8f3c98a34cf757c1"
 dependencies = [
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
 ]
+
+[[package]]
+name = "outref"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1a80800c0488c3a21695ea981a54918fbb37abf04f4d0720c453632255e2ff0e"
 
 [[package]]
 name = "owo-colors"
@@ -4658,7 +4834,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8ed6a7761f76e3b9f92dfb0a60a6a6477c61024b775147ff0973a02653abaf2"
 dependencies = [
  "digest 0.10.7",
- "hmac",
+ "hmac 0.12.1",
 ]
 
 [[package]]
@@ -4684,7 +4860,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3672b37090dbd86368a4145bc067582552b29c27377cad4e0a306c97f9bd7772"
 dependencies = [
  "fixedbitset",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
 ]
 
 [[package]]
@@ -4695,7 +4871,7 @@ checksum = "8701b58ea97060d5e5b155d383a69952a60943f0e6dfe30b04c287beb0b27455"
 dependencies = [
  "fixedbitset",
  "hashbrown 0.15.5",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "serde",
 ]
 
@@ -5463,6 +5639,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "roxmltree"
+version = "0.21.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "rustc-demangle"
 version = "0.1.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5563,7 +5748,7 @@ source = "git+https://github.com/dekopon-agents/RustPython?rev=32d6806e5c8852de9
 dependencies = [
  "ahash",
  "bitflags 2.13.1",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "itertools 0.14.0",
  "log",
  "malachite-bigint",
@@ -5797,8 +5982,8 @@ dependencies = [
  "flate2",
  "gethostname",
  "hex",
- "hmac",
- "indexmap 2.14.0",
+ "hmac 0.12.1",
+ "indexmap 2.15.0",
  "itertools 0.14.0",
  "libc",
  "liblzma",
@@ -5870,7 +6055,7 @@ dependencies = [
  "glob",
  "half",
  "hex",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "is-macro",
  "itertools 0.14.0",
  "junction",
@@ -6105,7 +6290,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "foldhash 0.2.0",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "itoa",
  "memchr",
  "serde",
@@ -6147,7 +6332,7 @@ dependencies = [
  "chrono",
  "hex",
  "indexmap 1.9.3",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "jiff",
  "schemars 0.9.0",
  "schemars 1.2.2",
@@ -6167,19 +6352,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.5",
-]
-
-[[package]]
-name = "serde_yaml_ng"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b4db627b98b36d4203a7b458cf3573730f2bb591b28871d916dfa9efabfd41f"
-dependencies = [
- "indexmap 2.14.0",
- "itoa",
- "ryu",
- "serde",
- "unsafe-libyaml",
 ]
 
 [[package]]
@@ -7291,12 +7463,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "unsafe-libyaml"
-version = "0.2.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "673aac59facbab8a9007c7f6108d11f63b603f7cabff99fabf650fea5c32b861"
-
-[[package]]
 name = "untrusted"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7372,6 +7538,12 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "vsimd"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c3082ca00d5a5ef149bb8b555a72ae84c9c59f7250f013ac822ac2e49b19c64"
 
 [[package]]
 name = "walkdir"
@@ -7489,7 +7661,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b88de21560ecd49deb8d8f1616b9b695f66fc312c5eca503f43accdc5795339e"
 dependencies = [
  "anyhow",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "wasm-encoder 0.261.0",
  "wasmparser 0.261.0",
 ]
@@ -7501,7 +7673,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c86ff6668190d9fb70372b306b4f9fe8930f0e2f57ce72e4922bf2f117900949"
 dependencies = [
  "anyhow",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "wasm-encoder 0.262.0",
  "wasmparser 0.262.0",
 ]
@@ -7527,7 +7699,7 @@ checksum = "4f20f20e44f7e8aeb6744823ea9d869ede51e51be4fdaedede2852282e54d2d8"
 dependencies = [
  "bitflags 2.13.1",
  "hashbrown 0.17.1",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "semver",
  "serde",
 ]
@@ -7540,7 +7712,7 @@ checksum = "974d643b125b272607e2fff8012ea14a8328acd7621e4bafa7afb32500052b1b"
 dependencies = [
  "bitflags 2.13.1",
  "hashbrown 0.17.1",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "semver",
 ]
 
@@ -7610,7 +7782,7 @@ dependencies = [
  "cranelift-entity",
  "gimli",
  "hashbrown 0.17.1",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "log",
  "object 0.40.0",
  "postcard",
@@ -7752,7 +7924,7 @@ dependencies = [
  "anyhow",
  "bitflags 2.13.1",
  "heck",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "wit-component 0.261.0",
  "wit-parser 0.261.0",
 ]
@@ -8092,7 +8264,7 @@ checksum = "84e26e13b9d972026778d2ffb7985736de116026fdc8d9464f966e12df2eb240"
 dependencies = [
  "anyhow",
  "heck",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "prettyplease",
  "syn 3.0.5",
  "wasm-metadata 0.262.0",
@@ -8123,7 +8295,7 @@ checksum = "2818766842bd2321074c348fb5c15d8fdb105a9eb78374e6d77c7d4127e1f2f9"
 dependencies = [
  "anyhow",
  "bitflags 2.13.1",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "log",
  "serde",
  "serde_derive",
@@ -8142,7 +8314,7 @@ checksum = "078def49fdb49cab405c3006e05793b3fdaf7069126ba6b9c97d01ec8c98fe4c"
 dependencies = [
  "anyhow",
  "bitflags 2.13.1",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "log",
  "serde",
  "serde_derive",
@@ -8162,7 +8334,7 @@ dependencies = [
  "anyhow",
  "hashbrown 0.17.1",
  "id-arena",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "log",
  "semver",
  "serde",
@@ -8181,7 +8353,7 @@ dependencies = [
  "anyhow",
  "hashbrown 0.17.1",
  "id-arena",
- "indexmap 2.14.0",
+ "indexmap 2.15.0",
  "log",
  "semver",
  "serde",
@@ -8244,6 +8416,19 @@ checksum = "c6edb26322e610d4f04b7cd34478317685d24d0999437e551fb97c5441151041"
 dependencies = [
  "arraydeque",
  "hashlink",
+]
+
+[[package]]
+name = "yaml_serde"
+version = "0.10.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33b729a08a9a6be689bbad3e2bf8015926db54b6622cc89c3a5f7dc174b9e918"
+dependencies = [
+ "indexmap 2.15.0",
+ "itoa",
+ "libyaml-rs",
+ "ryu",
+ "serde",
 ]
 
 [[package]]

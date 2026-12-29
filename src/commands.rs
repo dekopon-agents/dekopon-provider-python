@@ -189,12 +189,14 @@ mod tests {
             capability,
             input,
             secret_use,
+            memory,
         } = command(args, piped)
         else {
             panic!("expected proposal")
         };
         assert_eq!(capability.as_str(), "python.eval");
         assert!(secret_use.is_none());
+        assert!(memory.is_none());
         input
     }
     #[test]
