@@ -150,41 +150,32 @@ impl Capability for SqliteEval {
         };
         let script = read_script(input, pipe, true)?;
         let _entropy = entropy::EntropyScope::install(random);
-        #[cfg(target_arch="wasm32")]
-        std::panic::set_hook(Box::new(|info| {
-            let _ = dekopon_provider_sdk::export_bindings::dekopon::stdio::streams::stdout().write(format!("panic {info}").as_bytes());
-        }));
-        let evaluation = std::cell::Cell::new(None);
-        let output = std::cell::RefCell::new(out);
-        let failure = |stage: &str, detail: String| {
-            database_error(stage, &detail, evaluation.take(), &mut **output.borrow_mut())
-        };
-        time::with_clocks(clock, monotonic, || {
+        // Save the output before either the local rollback or the adapter's checkpoint can fail.
+        let mut evaluation = None;
+        let result = time::with_clocks(clock, monotonic, || {
             dekopon_turso_sql_io::with_database(
                 storage,
-                |stage, detail| {let _ = writeln!(output.borrow_mut(), "stage {stage}"); failure(stage, detail.to_string())},
+                |stage, detail| (stage, detail.to_string()),
                 |connection, engine| {
                     sqlite::with_connection(connection, engine, || {
-                        let _ = writeln!(output.borrow_mut(), "entered");
-                        let result = eval::evaluate_sql(&script);
-                        let _ = writeln!(output.borrow_mut(), "evaluated {:?} {:?}", result.completion, result.streams.stdout);
-                        evaluation.set(Some(result));
+                        evaluation = Some(eval::evaluate_sql(&script));
                     })
-                    .map_err(|detail| failure("rollback", detail.to_string()))
+                    .map_err(|detail| ("rollback", detail.to_string()))
                 },
             )
-        })?;
-        let _ = writeln!(output.borrow_mut(), "returned");
-        let evaluation = evaluation.take().ok_or_else(|| {
+        });
+        if let Err((stage, detail)) = result {
+            return Err(database_error(stage, &detail, evaluation, out));
+        }
+        let evaluation = evaluation.ok_or_else(|| {
             PythonError::new(Code::new("sql-error"), "sqlite did not run the script")
         })?;
-        write_evaluation(evaluation, output.into_inner())
+        write_evaluation(evaluation, out)
     }
 }
 
 fn database_error(stage: &str, detail: &str, evaluation: Option<eval::Evaluation>, out: &mut impl Write) -> PythonError {
     let mut message = format!("sqlite {stage} failed: {detail}");
-    let _ = writeln!(out, "callback {message}");
     // A storage refusal replaces stderr. Only stdout can tell the caller not to retry.
     if matches!(stage, "checkpoint" | "rollback") && let Some(evaluation) = evaluation {
         let text = evaluation.streams.stdout.text;
