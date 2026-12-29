@@ -49,6 +49,8 @@ serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 yaml-rust2 = { version = "=0.12.0", default-features = false }
 
 [dev-dependencies]
+# Use the broker host's Wasmtime to supply a failing random import.
+wasmtime = { version = "=50.0.5", default-features = false, features = ["component-model", "cranelift", "runtime"] }
 dekopon-broker-host = "=0.226.0"
 dekopon-provider-sdk-testkit = "=0.226.0"
 dekopon-broker = "=0.226.0"

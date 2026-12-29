@@ -104,7 +104,7 @@ pub(crate) const ABOUT: &str =
     version,
     about = ABOUT,
     override_usage = "python -c <CODE>\n       python - <<'EOF'\n       python <<'EOF'\n       python sql -c <CODE>",
-    after_help = format!("{OUTPUT_HELP}\nExample: python -c 'print(6 * 7)'\n\n{AFTER_HELP}\n{TABLES_HELP}"),
+    after_help = format!("Starts in a few milliseconds. Good for joining the answers of several commands, JSON with conditions, counting, dates and tables.\nExample: python -c 'print(6 * 7)'\n\n{OUTPUT_HELP}\n\n{AFTER_HELP}\n{TABLES_HELP}"),
     args_conflicts_with_subcommands = true,
     group = clap::ArgGroup::new("script").args(["code", "piped"]),
 )]
@@ -296,6 +296,8 @@ mod tests {
             assert!(sql_help.contains(phrase), "{phrase}: {sql_help}");
         }
         for phrase in [
+            "Starts in a few milliseconds.",
+            "Good for joining the answers of several commands, JSON with conditions, counting, dates and tables.",
             "sql",
             "RustPython 0.5.0",
             "dekopon_numeric",

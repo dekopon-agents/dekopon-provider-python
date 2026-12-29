@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- `python` starts in a few milliseconds from a fresh copy of the interpreter prepared at build time. Fuel in old and new traces cannot be compared because startup moved out of the call. `python sql` still builds its own interpreter.
+
 ## [0.13.0] - 2026-12-25
 
 ### Added

@@ -2513,6 +2513,7 @@ dependencies = [
  "statrs",
  "tempfile",
  "tokio",
+ "wasmtime",
  "yaml-rust2",
 ]
 
