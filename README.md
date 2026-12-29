@@ -201,12 +201,18 @@ In that case stdout can be empty even after a successful commit. Check the rows 
 
 ## Per-person notes with Python and Turso
 
-From the repository root, use local components and put `dekopon-brokerd`, `dekopon-console`
-and its sibling `dekopon-script-process` on PATH. The [exercise](examples/personal-notes/run.sh)
-uses Bash and `jq`. It was tested with broker and console 0.132.0 (core `c094486f`),
-Python provider 0.13.0 and Turso SQL provider 0.8.0. Use a component that declares
-`python.sqlite-eval` and imports durable files. The [standard build](#build) includes
-it without the optional `tables` feature.
+The [offline exercise](examples/personal-notes/run.sh) uses Bash, `jq` and these
+releases, tested together on x86-64 Linux.
+
+1. Extract the [Dekopon v0.226.0](https://github.com/dekopon-agents/dekopon/releases/tag/v0.226.0)
+   archive for your platform and put its directory on `PATH` for `dekopon-brokerd` and
+   `dekopon-console`. The exercise needs a console with the `run` subcommand.
+2. Save `python-provider.wasm` from [Python v0.20.0](https://github.com/dekopon-agents/dekopon-provider-python/releases/tag/v0.20.0)
+   and `turso-sql-provider.wasm` from [Turso SQL v0.12.0](https://github.com/dekopon-agents/dekopon-provider-turso-sql/releases/tag/v0.12.0)
+   in the repository root. Python must declare `python.sqlite-eval` and import durable
+   files. The [standard build](#build) includes SQL without the optional `tables` feature.
+
+From the repository root, run the instance example unchanged.
 
 ```sh
 DEKOPON_PROVIDER_COMPONENT="$PWD/python-provider.wasm" \
@@ -241,9 +247,10 @@ need Cedar permission and matching `durable-files`, `read-write` grants. Here bo
 `namespace: notes`, `scope: instance` and `retention: {mode: keep}`. The broker keys the
 database by namespace, agent and principal. It rejects conflicting scopes or retention.
 
-- **Agent-wide notes** are a deliberate choice. Set **both** grants to `scope: agent`
-  and `namespace: turso` with matching retention to share across authorized principals
-  on that agent. Changing scope selects a different store and moves no rows.
+- **Agent-wide notes** share rows across authorized principals on the same agent.
+  To opt in, use a separate configuration with `scope: agent` and `namespace: turso`
+  on **both** grants and matching retention. Changing scope selects a different store
+  and moves no rows. The exercise checks for per-person isolation.
 - **Python-local notes** use an omitted or null `namespace` on Python's storage grant.
   The provider name then selects the namespace, so Turso's default store is separate.
 
