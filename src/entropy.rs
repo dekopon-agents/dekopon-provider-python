@@ -44,6 +44,21 @@ fn fill_random02(destination: &mut [u8]) -> Result<(), getrandom02::Error> {
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 getrandom02::register_custom_getrandom!(fill_random02);
 
+// ahash initializes its two sets of four u64 keys once, in RustPython's
+// genesis context. Only that getrandom 0.3 request gets a reproducible seed.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+thread_local! {
+    static HASH_SEED: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub(crate) fn with_hash_seed<T>(initialize: impl FnOnce() -> T) -> T {
+    HASH_SEED.set(Some(crate::limits::HASH_SEED));
+    let result = initialize();
+    HASH_SEED.set(None);
+    result
+}
+
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 #[unsafe(no_mangle)]
 unsafe extern "Rust" fn __getrandom_v03_custom(
@@ -54,7 +69,15 @@ unsafe extern "Rust" fn __getrandom_v03_custom(
         return Err(getrandom::Error::UNEXPECTED);
     }
     let mut bytes = vec![0; length];
-    draw(&mut bytes).map_err(|()| getrandom::Error::UNEXPECTED)?;
+    if let Some(seed) = HASH_SEED.take() {
+        if length != 64 {
+            return Err(getrandom::Error::UNEXPECTED);
+        }
+        let mut keys = mt19937::MT19937::new_with_slice_seed(&[seed]);
+        rand_core::RngCore::fill_bytes(&mut keys, &mut bytes);
+    } else {
+        draw(&mut bytes).map_err(|()| getrandom::Error::UNEXPECTED)?;
+    }
     if length != 0 {
         // SAFETY: getrandom supplies a writable region of `length` bytes; the initialized
         // temporary owns precisely that many bytes and a null pointer is used only for zero.

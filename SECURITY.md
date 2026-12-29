@@ -116,9 +116,9 @@ tags, merge keys, duplicate keys, complex/non-string keys, multiple documents, n
 out-of-range numbers, excess depth/nodes, and oversized text. Timestamp-like plain scalars remain
 strings. The dumper first applies the same safe-value walk and can construct no tag or alias.
 
-The custom `getrandom 0.3.4` backend reaches the broker's OS entropy through an invocation-scoped
-SDK `Random` handle; without an installed handle it fails rather than falling back. The VM hash
-seed remains explicitly fixed and independent. `random` and `secrets` read broker OS entropy; the VM hash seed stays fixed.
+At build time the custom `getrandom 0.3.4` backend supplies reproducible keys once for
+RustPython's internal hash tables. Python's hash seed is also fixed. At runtime the backend
+requires an invocation-scoped SDK `Random` handle. `random` and `secrets` read broker OS entropy.
 `random` is seeded lazily, never during VM setup, command resolution, or describe.
 Explicit integer seeds are reproducible; string and byte seeds are refused without a hash primitive.
 `secrets.compare_digest` is absent. No hashlib, hmac or ssl: do cryptography with credentials
@@ -156,8 +156,8 @@ The host's memory limit is the boundary, and a built-in call that allocates with
 An empty-linker immediate host cannot instantiate this component. Use the real broker with
 linking of the seven declared interfaces and the profiled-limit evidence in
 `docs/deployment-profile.md`: 64 MiB per memory, 24,000,000,000 fuel, 300,000 ms timeout,
-and 12,582,912-byte input/output limits. The 10,000,000
-and 50,000,000 fuel probes intentionally fail safely during VM startup in real-host tests.
+and 12,582,912-byte input/output limits. In the real-host test, `print(1)` fits within
+10,000,000 fuel and an infinite loop traps at that same limit.
 
 Broker defaults retain the memory/table/count and 1 MiB input/output ceilings, provide
 8,000,000,000 fuel and a 30-second timeout; the profiled configuration sets higher fuel, timeout
