@@ -2,9 +2,54 @@
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-29
+
+- Keep python.eval usable without an HTTP grant (#74)
+
+## [0.23.0] - 2026-12-29
+
+- Freeze only the Python library files used at startup (#75)
+
+## [0.22.0] - 2026-12-29
+
 ### Changed
 
 - `python` starts in a few milliseconds from a fresh copy of the interpreter prepared at build time. Fuel in old and new traces cannot be compared because startup moved out of the call. `python sql` still builds its own interpreter.
+
+## [0.21.0] - 2026-12-29
+
+- Show Python and Turso sharing a per-person database offline (#72)
+
+## [0.20.0] - 2026-12-29
+
+- fix: show how to pass text and read piped input in Python (#71)
+
+## [0.19.0] - 2026-12-29
+
+- Expose HTTP redirects, pagination and waits, and preserve SQL failure details (#70)
+
+## [0.18.0] - 2026-12-28
+
+- Propagate Python build and initialization failures under the shared panic checks (#69)
+
+## [0.17.0] - 2026-12-27
+
+- Reject CSV quoting without a quote character after dialect overrides (#68)
+
+## [0.16.0] - 2026-12-27
+
+- Preserve quoted CSV identifiers and distinguish empty rows from empty fields (#67)
+
+## [0.15.0] - 2026-12-27
+
+- Preserve multiline CSV fields and cut Unicode text safely (#66)
+
+## [0.14.0] - 2026-12-26
+
+- Follow the shared workflows at main (#61)
+- build: move to Dekopon 0.133.0, with spawn and durable-files at 0.2.0 (#64)
+- Clarify which Python capability can write the shared database (#65)
+- Release from main, without a pull request (#63)
 
 ## [0.13.0] - 2026-12-25
 
