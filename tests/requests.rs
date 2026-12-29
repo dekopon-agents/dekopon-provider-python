@@ -384,20 +384,20 @@ fn native_response(
     headers: &[(&str, &str)],
     body: &str,
     script: &str,
-) -> (String, String) {
+) -> TestResult<(String, String)> {
     let response = Response {
         status,
         headers: headers
             .iter()
-            .map(|&(name, value)| Header::text(name, value).unwrap())
-            .collect(),
+            .map(|&(name, value)| Header::text(name, value))
+            .collect::<Result<_, _>>()?,
         body: body.as_bytes().to_vec(),
     };
     let input = request_script(
         "https://example.test",
         &format!("r = requests.get(base + '/')\n{script}"),
     );
-    std::thread::Builder::new()
+    let (stdout, stderr) = std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
         .spawn(move || {
             let native = Native::<PythonProvider>::new()
@@ -406,11 +406,11 @@ fn native_response(
             let output = native.call("python.eval", &input.to_string());
             assert_eq!(native.requests().len(), 1);
             assert_eq!(output.status, 1, "{}", output.stderr);
-            (String::from_utf8(output.stdout).unwrap(), output.stderr)
-        })
-        .unwrap()
+            (output.stdout, output.stderr)
+        })?
         .join()
-        .unwrap()
+        .unwrap_or_else(|cause| std::panic::resume_unwind(cause));
+    Ok((String::from_utf8(stdout)?, stderr))
 }
 
 #[test]
@@ -424,7 +424,7 @@ fn headers_join_next_pages_and_ignore_case() -> TestResult<()> {
             Header::text("x-other", "value")?,
         ],
     )?;
-    let origin = run.origin().unwrap().to_owned();
+    let origin = run.origin().ok_or("missing fixture origin")?.to_owned();
     let output = run.call(
         "python.eval",
         request_script(
@@ -451,7 +451,7 @@ except KeyError:
 }
 
 #[test]
-fn status_reasons_and_waits_use_the_invocation_clock() {
+fn status_reasons_and_waits_use_the_invocation_clock() -> TestResult<()> {
     let long = json!({"message": format!("one\ntwo\t{}", "é".repeat(5000)), "error":"ignored"})
         .to_string();
     for (status, headers, body, expected) in [
@@ -502,15 +502,16 @@ fn status_reasons_and_waits_use_the_invocation_clock() {
             format!("400: one two {}…", "é".repeat(292)),
         ),
     ] {
-        let (stdout, stderr) = native_response(status, &headers, body, "r.raise_for_status()");
+        let (stdout, stderr) = native_response(status, &headers, body, "r.raise_for_status()")?;
         assert!(stdout.is_empty());
         assert_eq!(stderr, format!("HTTPError: HTTP status {expected}\n"));
     }
+    Ok(())
 }
 
 #[test]
-fn redirect_addresses_are_whole_even_when_stderr_is_full() {
-    let (_, stderr) = native_response(302, &[], "", "r.raise_for_status()");
+fn redirect_addresses_are_whole_even_when_stderr_is_full() -> TestResult<()> {
+    let (_, stderr) = native_response(302, &[], "", "r.raise_for_status()")?;
     assert_eq!(
         stderr,
         "HTTPError: HTTP status 302: the redirect was not followed; no Location header was supplied\n"
@@ -521,25 +522,25 @@ fn redirect_addresses_are_whole_even_when_stderr_is_full() {
             &[("Location", "/a\tb")],
             "",
             "assert not r.ok\nr.raise_for_status()",
-        );
+        )?;
         assert_eq!(
             stderr,
             format!(
-                "HTTPError: HTTP status {status}: the redirect to /a b was not followed; get that address yourself\n"
+                "HTTPError: HTTP status {status}: the redirect to /a�b was not followed; get that address yourself\n"
             )
         );
     }
     let prefix = "HTTPError: HTTP status 302: the redirect to ";
     let suffix = " was not followed; get that address yourself\n";
     let exact = "x".repeat(65536 - prefix.len() - suffix.len());
-    let (_, stderr) = native_response(302, &[("Location", &exact)], "", "r.raise_for_status()");
+    let (_, stderr) = native_response(302, &[("Location", &exact)], "", "r.raise_for_status()")?;
     assert_eq!(stderr, format!("{prefix}{exact}{suffix}"));
     let (_, stderr) = native_response(
         302,
         &[("Location", &exact)],
         "",
         "print('x' * 4194304)\nr.raise_for_status()",
-    );
+    )?;
     assert_eq!(
         stderr,
         "[stdout truncated at 4194304 bytes; print the rest from another python call]\nHTTPError: HTTP status 302: the redirect was not followed; see r.headers[\"Location\"]\n"
@@ -560,15 +561,16 @@ except requests.HTTPError as e:
     print(r.headers["location"])
     raise
 "#,
-    );
+    )?;
     assert_eq!(stdout, format!("{location}\n"));
     assert!(stderr.ends_with("[stderr truncated]\nHTTPError: HTTP status 302: the redirect was not followed; see r.headers[\"Location\"]\n"));
     assert!(stderr.len() <= 65536);
+    Ok(())
 }
 
 #[test]
-fn json_refusals_name_the_limit_and_keep_the_body() {
-    let (_, stderr) = native_response(502, &[], "<html>", "r.json()");
+fn json_refusals_name_the_limit_and_keep_the_body() -> TestResult<()> {
+    let (_, stderr) = native_response(502, &[], "<html>", "r.json()")?;
     assert_eq!(
         stderr,
         "JSONDecodeError: the body of this HTTP 502 answer isn't JSON (line 1 column 1); r.text has it\n"
@@ -592,7 +594,7 @@ fn json_refusals_name_the_limit_and_keep_the_body() {
             &[],
             &body,
             "import json\nif not r.text.startswith('['): print(json.loads(r.text))\nr.json()",
-        );
+        )?;
         assert_eq!(
             stderr,
             format!("JSONDecodeError: {cause}; try json.loads(r.text)\n")
@@ -601,4 +603,60 @@ fn json_refusals_name_the_limit_and_keep_the_body() {
             assert_eq!(stdout, "9007199254740993\n");
         }
     }
+    Ok(())
+}
+
+#[test]
+fn redirect_logins_are_hidden_and_fragments_stay_separate() -> TestResult<()> {
+    for (location, expected) in [
+        (
+            "https://first:second@example.test/new",
+            "https://[redacted]@example.test/new",
+        ),
+        (
+            "//first@example.test:8443/path",
+            "//[redacted]@example.test:8443/path",
+        ),
+        (
+            "https://first:p@ss@example.test/",
+            "https://[redacted]@example.test/",
+        ),
+        (
+            &format!("//first:{}@example.test/new", "x".repeat(66_000)),
+            "//[redacted]@example.test/new",
+        ),
+        (
+            "https://example.test/a@b?next=//c@d",
+            "https://example.test/a@b?next=//c@d",
+        ),
+        ("../a@b", "../a@b"),
+        ("/left\tright\u{2028}one\u{2029}two", "/left�right�one�two"),
+        ("/left\t\tright\u{0085}end", "/left��right�end"),
+    ] {
+        let (stdout, stderr) = native_response(
+            302,
+            &[("Location", location)],
+            "",
+            "print(r.headers['location'])\nr.raise_for_status()",
+        )?;
+        assert_eq!(stdout, format!("{expected}\n"));
+        assert_eq!(
+            stderr,
+            format!(
+                "HTTPError: HTTP status 302: the redirect to {expected} was not followed; get that address yourself\n"
+            )
+        );
+    }
+    let (stdout, stderr) = native_response(
+        302,
+        &[
+            ("LOCATION", "/first"),
+            ("location", "//a:b@example.test/last"),
+        ],
+        "",
+        "print(dict(r.headers.items())['location'])\nr.raise_for_status()",
+    )?;
+    assert_eq!(stdout, "/first, //[redacted]@example.test/last\n");
+    assert!(stderr.contains(stdout.trim_end()));
+    Ok(())
 }

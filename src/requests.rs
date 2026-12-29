@@ -169,7 +169,10 @@ pub(crate) mod requests_module {
         fn from(headers: Vec<Header>) -> Self {
             let mut fields = Self::default();
             for header in headers {
-                let value = String::from_utf8_lossy(&header.value);
+                let mut value = String::from_utf8_lossy(&header.value);
+                if header.name.eq_ignore_ascii_case("location") {
+                    value = safe_location(&value).into();
+                }
                 fields
                     .0
                     .entry(header.name.to_ascii_lowercase())
@@ -242,8 +245,23 @@ pub(crate) mod requests_module {
         c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
     }
 
-    fn single_line(value: &str) -> String {
-        value.replace(line_break_or_control, " ")
+    // Inspect each full Location before joining repeated fields or budgeting stderr.
+    // Only the authority can contain a login. Leave @ in paths, queries and fragments alone.
+    fn safe_location(value: &str) -> String {
+        let address = value.trim_start_matches(|c: char| c.is_whitespace() || c.is_control());
+        let redacted;
+        let destination = if let Some((prefix, rest)) = address.split_once("//")
+            && (prefix.is_empty() || (prefix.ends_with(':') && !prefix.contains(['/', '?', '#'])))
+            && let Some(authority) = rest.split(['/', '?', '#']).next()
+            && let Some(at) = authority.rfind('@')
+        {
+            let start = value.len() - rest.len();
+            redacted = format!("{}[redacted]{}", &value[..start], &rest[at..]);
+            &redacted
+        } else {
+            value
+        };
+        destination.replace(line_break_or_control, "�")
     }
 
     fn reason(body: &[u8]) -> Option<String> {
@@ -254,7 +272,7 @@ pub(crate) mod requests_module {
             .iter()
             .filter_map(|key| json.get(key)?.as_str())
             .find(|s| !s.trim().is_empty())?;
-        let mut line = single_line(field);
+        let mut line = field.replace(line_break_or_control, " ");
         if let Some((end, _)) = line.char_indices().nth(300) {
             line.truncate(end);
             line.push('…');
@@ -367,10 +385,7 @@ pub(crate) mod requests_module {
                     .get("location")
                     .filter(|s| !s.trim().is_empty())
                 {
-                    message.push_str(&format!(
-                        ": the redirect to {}{REDIRECT_END}",
-                        single_line(location)
-                    ));
+                    message.push_str(&format!(": the redirect to {location}{REDIRECT_END}"));
                 } else {
                     message.push_str(
                         ": the redirect was not followed; no Location header was supplied",

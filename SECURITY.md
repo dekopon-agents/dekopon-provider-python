@@ -28,7 +28,10 @@ pre-import byte bound, and JSON uses the existing safe-value limits. Host except
 reduced to stable error codes. Scripts can read all response headers the host returns.
 HTTP errors can show the redirect address, or the first string among the JSON fields
 `message`, `error` and `detail` (300 characters plus a truncation mark), and a wait in seconds
-from `Retry-After` or an exhausted rate limit's reset time. Control characters become spaces.
+from `Retry-After` or an exhausted rate limit's reset time. In the JSON field, control
+characters and Unicode line and paragraph separators become spaces. In each `Location`,
+they become `�` so fragments stay separate. Before joining headers or formatting errors,
+the provider replaces the whole login in an absolute or `//` address with `[redacted]`.
 JSON errors report status and position or a limit, without quoting the body. Binary
 content stays bytes; text decodes UTF-8 with replacement. Printed text is bounded as described below.
 Data failures may follow successful network requests and do not imply rollback. Resource traps stay host errors.

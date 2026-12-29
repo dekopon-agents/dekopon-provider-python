@@ -68,7 +68,9 @@ The native facade is intentionally not the pip `requests` package:
   from the host with lowercase names and repeated values joined by `, `.
 - `r.ok` is false and `r.raise_for_status()` raises `HTTPError` on 301, 302, 303, 307, 308
   and statuses of 400 or above. Inspect `r.headers.get("Location")` before requesting a redirect
-  yourself. Errors can include a JSON message and a wait in seconds from `Retry-After` or
+  yourself. Both the header and the error hide the entire login as `[redacted]` and show
+  controls and Unicode line or paragraph separators as `�`. Errors can include a JSON
+  message and a wait in seconds from `Retry-After` or
   `X-RateLimit-Reset` with `X-RateLimit-Remaining: 0`. The script decides whether to retry.
 - HEAD content is empty. A body over 128 KiB (131,072 bytes) is refused in full after the
   host's response check. `r.json()` checks strict JSON and the safe-value limits. For larger
