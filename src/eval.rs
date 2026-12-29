@@ -126,7 +126,16 @@ fn execute(script: &str, vm: &VirtualMachine, sql: bool) -> Result<Completion, P
     let scope = vm.new_scope_with_builtins();
     let code = vm
         .compile(script, Mode::Exec, "<python.eval>".to_owned())
-        .map_err(|error| diagnostic("SyntaxError", &error.to_string()))?;
+        .map_err(|error| {
+            let mut message = error.to_string();
+            if let Some(location) = error.location() {
+                message.push_str(&format!(
+                    " (line {}, column {})",
+                    location.line, location.character_offset
+                ));
+            }
+            diagnostic("SyntaxError", &message)
+        })?;
     if let Err(exception) = vm.run_code_obj(code, scope.clone()) {
         if !exception.fast_isinstance(vm.ctx.exceptions.system_exit) {
             return Err(error(exception));
@@ -175,24 +184,57 @@ fn exit(exit: &PyBaseExceptionRef, vm: &VirtualMachine) -> PyResult<Option<Compl
 fn python_error(exception: PyBaseExceptionRef, vm: &VirtualMachine) -> PythonError {
     // Keep the original safe extraction: never invoke a guest formatting hook.
     let args = exception.args();
-    let message = args
-        .as_slice()
-        .first()
-        .filter(|value| value.class().is(vm.ctx.types.str_type))
-        .and_then(|value| value.downcast_ref::<rustpython_vm::builtins::PyStr>())
-        .and_then(|value| value.to_str())
-        .unwrap_or("Python execution failed");
-    diagnostic(&exception.class().name(), message)
+    let class = exception.class();
+    let name = class.name();
+    let Some(value) = args.as_slice().first() else {
+        return diagnostic(&name, "");
+    };
+    let class = value.class();
+    let types = &vm.ctx.types;
+    if class.is(types.str_type)
+        && let Some(message) = value
+            .downcast_ref::<rustpython_vm::builtins::PyStr>()
+            .and_then(|s| s.to_str())
+    {
+        #[cfg(feature = "http")]
+        if message.len() + name.len() + 2 > DIAGNOSTIC_BYTES
+            && crate::requests::requests_module::is_redirect_error(&exception, message)
+        {
+            return PythonError::new(Code::new("script-failed"), format!("{name}: {message}"));
+        }
+        return diagnostic(&name, message);
+    }
+    if vm.is_none(value)
+        || [
+            types.bool_type,
+            types.int_type,
+            types.float_type,
+            types.bytes_type,
+        ]
+        .iter()
+        .any(|ty| class.is(*ty))
+    {
+        return match value.repr(vm) {
+            Ok(text) => diagnostic(&name, &text.to_string_lossy()),
+            Err(error) => diagnostic(
+                &name,
+                &format!("cannot display argument ({})", error.class().name()),
+            ),
+        };
+    }
+    diagnostic(&name, "")
 }
 
 fn diagnostic(type_name: &str, message: &str) -> PythonError {
     let name = &type_name[..type_name.floor_char_boundary(DIAGNOSTIC_BYTES - 2)];
     let remaining = DIAGNOSTIC_BYTES - name.len() - 2;
     let detail = &message[..message.floor_char_boundary(remaining)];
-    PythonError::new(
-        Code::new("script-failed"),
-        format!("{name}: {detail}").replace(['\r', '\n'], " "),
-    )
+    let line = if detail.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{name}: {detail}")
+    };
+    PythonError::new(Code::new("script-failed"), line.replace(['\r', '\n'], " "))
 }
 
 #[cfg(test)]
@@ -677,6 +719,24 @@ print(json.dumps(checks))
             let text = failure(&format!("import yaml\n{script}\nyaml.safe_dump(x)"));
             assert!(text.starts_with("YAMLError: "), "{script}: {text}");
         }
+    }
+
+    #[test]
+    fn uncaught_arguments_use_only_exact_builtin_types() {
+        for (argument, message) in [
+            ("42", "42"),
+            ("-1.25", "-1.25"),
+            ("False", "False"),
+            ("None", "None"),
+            ("b'abc'", "b'abc'"),
+        ] {
+            assert_eq!(
+                failure(&format!("raise ValueError({argument}, 'other')")),
+                format!("ValueError: {message}")
+            );
+        }
+        let text = failure("pass\npass\nx = )");
+        assert!(text.ends_with("(line 3, column 5)"), "{text}");
     }
 
     #[test]

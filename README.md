@@ -59,17 +59,25 @@ print(total)
 The native facade is intentionally not the pip `requests` package:
 
 - Only `get(url)` and `head(url)`, with a UTF-8 string URL of at most 8,192 bytes; no optional
-  arguments, headers, body, credentials, cookies, sessions, proxies, retries, or redirect following.
+  arguments, custom request headers, body, credentials, cookies, sessions, proxies, retries, or redirect following.
 - Every request carries the fixed `User-Agent: dekopon-provider-python/<version>`; public APIs
   such as crates.io refuse requests without one.
-- `Response.status_code`, `ok` (status below 400), `content` (bytes), `text` (UTF-8 with replacement),
-  `json()` (strict JSON projected through the existing safe-value limits), and `raise_for_status()`
-  (raises at status 400 or above). HEAD content is empty. Redirect statuses are returned unchanged.
-- Buffered response bodies are additionally capped at 131,072 bytes; the host must bound the whole
-  response before it crosses the import. `json()` does not perform requests-style charset detection.
+- A response `r` has `status_code`, `content` (bytes), `text` (UTF-8 with replacement) and
+  `headers`. Header names ignore case in `r.headers["Link"]`, `r.headers.get("Link")` and
+  `"Link" in r.headers`. Check Link for the next page. `r.headers.items()` lists all fields
+  from the host with lowercase names and repeated values joined by `, `.
+- `r.ok` is false and `r.raise_for_status()` raises `HTTPError` on 301, 302, 303, 307, 308
+  and statuses of 400 or above. Inspect `r.headers.get("Location")` before requesting a redirect
+  yourself. Both the header and the error hide the entire login as `[redacted]` and show
+  controls and Unicode line or paragraph separators as `�`. Errors can include a JSON
+  message and a wait in seconds from `Retry-After` or
+  `X-RateLimit-Reset` with `X-RateLimit-Remaining: 0`. The script decides whether to retry.
+- HEAD content is empty. A body over 128 KiB (131,072 bytes) is refused in full after the
+  host's response check. `r.json()` checks strict JSON and the safe-value limits. For larger
+  integers, deeper nesting or more values, try `import json` and `json.loads(r.text)`.
 - `RequestException` is the common base; `HTTPError` and `JSONDecodeError` derive from it. Host
   failures expose only stable WIT codes such as `denied`, `host-call-limit`, or `response-too-large`,
-  never host diagnostic text or URLs. Provider-generated exceptions carry short bounded messages.
+  never host diagnostic text or URLs.
 
 The shared workflow builds and reproduces this one combined component and generates its SBOM.
 Provider-owned `tests/component_contract.rs` checks the decoded imports and rejects WASI. `tests/requests.rs` uses testkit real-component, broker-authorized HTTPS fixtures and native
@@ -176,7 +184,20 @@ the engine roll back the whole transaction, which loses earlier pending writes a
 such; a statement that returns rows is refused. `fetchone()` and `fetchall()` return bounded rows; `commit()`, `rollback()`,
 and `close()` finish or discard pending writes. An uncommitted transaction is rolled back
 at script end (including on an exception); close invalidates the connection and cursors.
-The adapter checkpoints committed WAL frames on every invocation. Grant `storage` to
+Engine constraints raise `sqlite3.IntegrityError` and other engine failures raise
+`sqlite3.OperationalError`. A closed connection raises `sqlite3.ProgrammingError`. All three
+derive from `sqlite3.Error`, a `ValueError`. Provider limits raise `ValueError` directly.
+The adapter checkpoints committed WAL frames on every invocation. If final rollback or
+checkpoint returns an error, stdout ends with this warning after the script's output.
+
+```text
+[python sql: the script ran, and every commit() that returned is saved. Sending those writes again would do them twice.]
+```
+
+A refused multi-page write can stall inside the adapter until the broker stops it.
+In that case stdout can be empty even after a successful commit. Check the rows before retrying.
+
+Grant `storage` to
 `python.sqlite-eval` with `scope: agent` and `namespace: turso` to share data with
 `turso.exec`. In a deployed python.yaml with provider-level `http`, move that block under
 `python.eval:` before adding `python.sqlite-eval`; Dekopon refuses HTTP and storage
@@ -227,8 +248,8 @@ is read during the authorized invocation. Unknown fields are rejected before con
 ### Output and exit status
 
 Both `python` and `python sql` execute the script in `Mode::Exec`. Use `print()` for output.
-Stdout contains exactly the printed text, including any line breaks. A script that prints
-nothing leaves stdout empty. What a script writes to `sys.stderr` goes to stderr. To pipe
+Apart from the SQL cleanup warning above, stdout contains exactly the printed text,
+including any line breaks. What a script writes to `sys.stderr` goes to stderr. To pipe
 structured data to another command, print it explicitly with `print(json.dumps(value))` after
 `import json`.
 
@@ -245,13 +266,17 @@ structured data to another command, print it explicitly with `print(json.dumps(v
   newline when the script wrote nothing there.
 
 - A syntax error or uncaught exception exits 1. Earlier stdout survives. Stderr gets one
-  line, `TypeName: message`, limited to 2,048 UTF-8 bytes before the newline. For example,
+  line, `TypeName: message` (just the type without a printable argument). Syntax errors
+  include line and column. The limit is 2,048 UTF-8 bytes before the newline, except for
+  redirect addresses. If the whole address cannot fit on stderr, the line points to
+  `r.headers["Location"]`. For example,
   `print('x'); raise ValueError('bad')` prints `x` and reports `ValueError: bad` on stderr.
   There is no traceback. Scripts can catch a Python `MemoryError`. Fuel exhaustion,
   timeouts and memory failures the interpreter cannot anticipate remain host errors.
 - Printed text is kept up to 4 MiB (4,194,304 UTF-8 bytes), cut on a character boundary. When
-  there was more, the script still runs to its end, then exits 1 whatever status it asked for, and
-  stderr says `[stdout truncated at 4194304 bytes; print the rest from another python call]`.
+  there was more, the call exits 1. If the script finished successfully, stderr says
+  `[stdout truncated at 4194304 bytes; the script ran to its end, so running it again repeats its writes. Another python call can print the rest]`.
+  On failure it says `[stdout truncated at 4194304 bytes; print the rest from another python call]` before the error.
   In a pipe such as `python … | fs put FILE` the first 4 MiB are still saved, and the
   pipe's status is the last command's unless the shell sets `pipefail`.
 - Stderr holds 65,536 UTF-8 bytes. If a script writes more, its text is cut and followed by
@@ -264,7 +289,7 @@ structured data to another command, print it explicitly with `print(json.dumps(v
 import dekopon_subshell as s
 r = s.run("gh pr list -R dekopon-agents/dekopon | rg x")
 print(r.returncode, r.truncated)
-print(r.stdout, end="")
+print(r.stderr, r.stdout, sep="", end="")
 ```
 
 `run(script, stdin=None|INHERIT)` executes a **Dekopon child shell script**, not an OS
@@ -278,8 +303,8 @@ character boundary; `truncated` reports that there was more. When bytes in the k
 UTF-8 and had to be replaced, `stderr` ends with `output was not UTF-8; some bytes were replaced`:
 saving that text back would damage the file. Child `stderr` keeps 65,536 bytes.
 A nonzero exit is returned, not raised; a child panic reports status 70. Non-empty child output
-ends with a newline. Child `stderr` is usually empty: a command's own error text arrives in
-`stdout`, and `stderr` says when the host dropped output past 8 MiB. `stdin=None` supplies no
+ends with a newline. A failed child command's error text is in `stderr` or `stdout`, depending on the gateway's release, so show both.
+Child `stderr` also says when the host dropped output past 8 MiB. `stdin=None` supplies no
 stdin; `stdin=s.INHERIT` gives the child the **rest** of the parent's stdin. The host may read
 ahead, so do not read parent stdin after an inherited run. This is not a way to pass arbitrary bytes to a child.
 `SubshellError` reports unavailable spawn authority, busy/refused child execution or a
@@ -293,7 +318,7 @@ the order given. It takes as long as the slowest, not all of them in turn:
 import json, dekopon_subshell as s
 for r in s.run_all(["fs cat a.json", "fs cat b.json"]):
     whole = r.returncode == 0 and not r.truncated
-    print(len(json.loads(r.stdout)) if whole else r.stdout[:500])
+    print(len(json.loads(r.stdout)) if whole else r.stderr[:500] + r.stdout[:500])
 ```
 
 It sends one child script that starts a background job of the shell for each script while job slots
@@ -322,7 +347,7 @@ There is no `open`. Read a saved workspace file through `run`, which needs the s
 import json, sys, dekopon_subshell as s
 r = s.run("fs cat big.json")
 if r.returncode:
-    sys.exit(r.stdout)  # a failed command's message arrives in stdout
+    sys.exit(r.stderr + r.stdout)
 rows = json.loads(r.stdout)
 print(len(rows))
 ```

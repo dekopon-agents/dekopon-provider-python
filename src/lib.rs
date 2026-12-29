@@ -150,28 +150,56 @@ impl Capability for SqliteEval {
         };
         let script = read_script(input, pipe, true)?;
         let _entropy = entropy::EntropyScope::install(random);
+        // Save the output before either the local rollback or the adapter's checkpoint can fail.
+        let mut evaluation = None;
         let result = time::with_clocks(clock, monotonic, || {
             dekopon_turso_sql_io::with_database(
                 storage,
-                |stage, detail| {
-                    PythonError::new(
-                        Code::new("sql-error"),
-                        format!("sqlite {stage} failed: {detail}"),
-                    )
-                },
+                |stage, detail| (stage, detail.to_string()),
                 |connection, engine| {
-                    sqlite::with_connection(connection, engine, || eval::evaluate_sql(&script))
-                        .map_err(|detail| {
-                            PythonError::new(
-                                Code::new("sql-error"),
-                                format!("sqlite rollback failed: {detail}"),
-                            )
-                        })
+                    sqlite::with_connection(connection, engine, || {
+                        evaluation = Some(eval::evaluate_sql(&script));
+                    })
+                    .map_err(|detail| ("rollback", detail.to_string()))
                 },
             )
+        });
+        if let Err((stage, detail)) = result {
+            return Err(database_error(stage, &detail, evaluation, out));
+        }
+        let evaluation = evaluation.ok_or_else(|| {
+            PythonError::new(Code::new("sql-error"), "sqlite did not run the script")
         })?;
-        write_evaluation(result, out)
+        write_evaluation(evaluation, out)
     }
+}
+
+fn database_error(
+    stage: &str,
+    detail: &str,
+    evaluation: Option<eval::Evaluation>,
+    out: &mut impl Write,
+) -> PythonError {
+    let mut message = format!("sqlite {stage} failed: {detail}");
+    // A storage refusal replaces stderr. Only stdout can tell the caller not to retry.
+    if matches!(stage, "checkpoint" | "rollback")
+        && let Some(evaluation) = evaluation
+    {
+        let text = evaluation.streams.stdout.text;
+        let newline = if text.is_empty() || text.ends_with('\n') {
+            ""
+        } else {
+            "\n"
+        };
+        const SAVED: &str = "[python sql: the script ran, and every commit() that returned is saved. Sending those writes again would do them twice.]";
+        if let Err(cause) = out
+            .write_all(text.as_bytes())
+            .and_then(|()| writeln!(out, "{newline}{SAVED}"))
+        {
+            message.push_str(&format!("; writing output failed: {cause}"));
+        }
+    }
+    PythonError::new(Code::new("sql-error"), message)
 }
 
 fn write_evaluation(evaluation: eval::Evaluation, out: &mut Stdout) -> Result<(), PythonError> {
@@ -200,13 +228,22 @@ fn write_evaluation(evaluation: eval::Evaluation, out: &mut Stdout) -> Result<()
         Err(error) => (Some(error.code), format!("{error}\n")),
     };
     if stdout.cut {
+        let advice = if failure.is_none() {
+            "the script ran to its end, so running it again repeats its writes. Another python call can print the rest"
+        } else {
+            "print the rest from another python call"
+        };
         failure = Some(Code::new("output-truncated"));
         ending.insert_str(
             0,
-            &format!(
-                "[stdout truncated at {STDOUT_BYTES} bytes; print the rest from another python call]\n"
-            ),
+            &format!("[stdout truncated at {STDOUT_BYTES} bytes; {advice}]\n"),
         );
+    }
+    // Only a redirect address can exceed the normal diagnostic limit. Never print part of it.
+    if ending.len() > STDERR_BYTES
+        && let Some((status, _)) = ending.split_once(": the redirect to ")
+    {
+        ending = format!("{status}: the redirect was not followed; see r.headers[\"Location\"]\n");
     }
     let mut stderr = stderr_text(stderr, &message, &ending, failure.is_some());
 
@@ -244,7 +281,11 @@ fn stderr_text(
         }
     };
     let shorten = |text: &mut String, room: usize| {
-        text.truncate(text.floor_char_boundary(room - CUT.len() - 1));
+        if room < CUT.len() {
+            text.clear();
+            return;
+        }
+        text.truncate(text.floor_char_boundary(room.saturating_sub(CUT.len() + 1)));
         finish_line(text);
         text.push_str(CUT);
     };
@@ -315,6 +356,25 @@ mod sql_input_tests {
     use super::{EvalInput, read_script};
     use dekopon_provider_sdk::provider::{Code, Failure};
     use std::io::Cursor;
+
+    #[test]
+    fn only_database_cleanup_warns_about_saved_writes() {
+        for stage in ["checkpoint", "rollback", "open"] {
+            let mut out = Vec::new();
+            let evaluation = super::eval::Evaluation {
+                streams: Default::default(),
+                completion: Ok(super::eval::Completion::Done),
+            };
+            let error = super::database_error(stage, "reason", Some(evaluation), &mut out);
+            assert_eq!(error.to_string(), format!("sqlite {stage} failed: reason"));
+            let expected = if stage == "open" {
+                ""
+            } else {
+                "[python sql: the script ran, and every commit() that returned is saved. Sending those writes again would do them twice.]\n"
+            };
+            assert_eq!(out, expected.as_bytes());
+        }
+    }
 
     #[test]
     fn piped_sql_errors_match_eval_usage_and_bound_input_before_storage() {
