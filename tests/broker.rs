@@ -203,14 +203,17 @@ fn sys_is_a_small_module_and_the_interpreters_own_stays_out_of_reach() -> TestRe
             )
         );
     }
-    for script in ["import os", "from sys import modules", "from sys import *"] {
+    for (script, message) in [
+        ("import os", "import of 'os' is not permitted"),
+        (
+            "from sys import modules",
+            "cannot import name 'modules' from 'sys'",
+        ),
+        ("from sys import *", "import of 'sys.*' is not permitted"),
+    ] {
         let denied = eval(script)?;
         assert_eq!(denied.status, 1);
-        assert!(
-            denied.stderr.starts_with("ImportError: "),
-            "{}",
-            denied.stderr
-        );
+        assert_eq!(denied.stderr, format!("ImportError: {message}\n"));
     }
     Ok(())
 }
@@ -469,7 +472,10 @@ fn sql_grant_cannot_expand_old_eval_and_ungranted_storage_fails_closed() -> Test
         .call("python.eval", json!({"script":"import sqlite3"}))
         .expect("old capability");
     assert_eq!(old.status, 1, "{}", old.stderr);
-    assert!(old.stderr.starts_with("ImportError: "));
+    assert_eq!(
+        old.stderr,
+        "ImportError: import of 'sqlite3' is not permitted\n"
+    );
     // The published testkit supplies no durable-files grant. A real component
     // must be rejected by its host rather than silently executing the script.
     assert!(matches!(
@@ -522,21 +528,28 @@ fn bad_piped_sql_is_refused_before_disabled_storage_import() -> TestResult<()> {
 }
 
 #[test]
-fn sandbox_remains_fresh_and_denies_effectful_builtins() -> TestResult<()> {
-    for (code, expected) in [
-        ("print('state' in globals())", "False\n"),
-        (
-            "print(all(name not in __builtins__.__dict__ for name in ['open','input','eval','exec','compile']))",
-            "True\n",
-        ),
-    ] {
-        let output = eval(code)?;
+fn each_script_gets_clean_modules_and_introspection_stays_closed() -> TestResult<()> {
+    let script = r#"
+def check():
+    assert not hasattr(type, '__subclasses__')
+    assert not hasattr(object, '__subclasses__')
+    for name in ('open', 'input', 'breakpoint', 'compile', 'eval', 'exec'):
+        assert not hasattr(__builtins__, name), name
+check()
+import json, collections, io
+assert 'state' not in globals()
+state = json.loads('42')
+print(state)
+json.loads = None
+assert not hasattr(collections, 'namedtuple')
+assert not any(hasattr(io, name) for name in ('open', 'open_code', 'FileIO'))
+check()
+"#;
+    for _ in 0..2 {
+        let output = eval(script)?;
         assert_eq!(output.status, 0, "{}", output.stderr);
-        assert_eq!(output.stdout, expected.as_bytes());
+        assert_eq!(output.stdout, b"42\n");
     }
-    let denied = eval("import os")?;
-    assert_eq!(denied.status, 1);
-    assert!(denied.stderr.starts_with("ImportError: "));
     Ok(())
 }
 

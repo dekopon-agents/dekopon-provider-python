@@ -87,7 +87,7 @@ execution to compare the deployed crates.io JSON GET. It does not test Cedar pol
 
 ## Build
 
-Required versions are Rust 1.98.1, target `wasm32-unknown-unknown`, and wasm-tools 1.264.0. The
+Required versions are Rust 1.98.1, target `wasm32-unknown-unknown`, wasm-tools 1.264.0 and Wasmtime 48.0.12. The
 component is generated and ignored; it must never be committed. Build, lint, dependency-policy,
 and component checks all run through the shared
 [`dekopon-agents/provider-workflows`](https://github.com/dekopon-agents/provider-workflows) CI
@@ -278,9 +278,10 @@ assert_eq!(output.stdout, b"30\n");
 assert_eq!(output.status, 0);
 ```
 
-RustPython VM startup needs far more than Dekopon immediate mode's 10,000,000-fuel default; under
-that default the invocation fails safely with a host `OutOfFuel` error. Name the dedicated profile
-above explicitly.
+The shared build uses Wasmtime's Wizer to save the interpreter after installing output capture
+and import restrictions. Each `python.eval` call starts with its own copy. `python sql` discards
+that copy and builds an interpreter with SQLite. `print(1)` fits immediate mode's 10,000,000-fuel
+default. For longer scripts and SQL, name the dedicated profile above explicitly.
 
 ## API
 

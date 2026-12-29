@@ -31,18 +31,50 @@ pub(crate) struct Evaluation {
     pub(crate) completion: Result<Completion, PythonError>,
 }
 
+struct Prepared {
+    // Drop before the interpreter. This restores the shared type for SQL setup.
+    _closed: policy::ClosedIntrospection,
+    interpreter: Interpreter,
+}
+
+thread_local! {
+    static SNAPSHOT: Cell<Option<Result<Prepared, PythonError>>> = const { Cell::new(None) };
+}
+
+// Wizer runs this once, before any invocation handles exist. Each component
+// instance gets its own copy, including any initialization diagnostic.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+#[unsafe(export_name = "wizer-initialize")]
+extern "C" fn initialize() {
+    SNAPSHOT.set(Some(crate::entropy::with_hash_seed(|| prepare(false))));
+}
+
+fn prepare(sql: bool) -> Result<Prepared, PythonError> {
+    let interpreter = interpreter_with_sql(sql)?;
+    let closed = interpreter.enter(|vm| {
+        vm.recursion_limit.set(PYTHON_RECURSION);
+        capture::install(vm)
+            .and_then(|()| policy::install(vm, sql))
+            .map_err(|exception| python_error(exception, vm))
+    })?;
+    Ok(Prepared {
+        _closed: closed,
+        interpreter,
+    })
+}
+
 pub(crate) fn evaluate(script: &str) -> Evaluation {
-    evaluate_with_sql(script, false)
+    evaluate_with(script, SNAPSHOT.take().unwrap_or_else(|| prepare(false)))
 }
 
 pub(crate) fn evaluate_sql(script: &str) -> Evaluation {
-    evaluate_with_sql(script, true)
+    drop(SNAPSHOT.take());
+    evaluate_with(script, prepare(true))
 }
 
-fn evaluate_with_sql(script: &str, sql: bool) -> Evaluation {
+fn evaluate_with(script: &str, prepared: Result<Prepared, PythonError>) -> Evaluation {
     capture::take();
-    let completion = interpreter_with_sql(sql)
-        .and_then(|interpreter| interpreter.enter(|vm| execute(script, vm, sql)));
+    let completion = prepared.and_then(|ready| ready.interpreter.enter(|vm| execute(script, vm)));
     Evaluation {
         streams: capture::take(),
         completion,
@@ -117,12 +149,8 @@ fn disable_native_time(state: &mut PyRc<PyGlobalState>) -> Result<(), PythonErro
     Ok(())
 }
 
-fn execute(script: &str, vm: &VirtualMachine, sql: bool) -> Result<Completion, PythonError> {
-    vm.recursion_limit.set(PYTHON_RECURSION);
+fn execute(script: &str, vm: &VirtualMachine) -> Result<Completion, PythonError> {
     let error = |exception| python_error(exception, vm);
-    capture::install(vm).map_err(error)?;
-    let _closed = policy::install(vm, sql).map_err(error)?;
-
     let scope = vm.new_scope_with_builtins();
     let code = vm
         .compile(script, Mode::Exec, "<python.eval>".to_owned())

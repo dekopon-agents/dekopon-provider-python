@@ -10,11 +10,71 @@ use std::{
 };
 
 fn eval(capability: &str, script: &str) -> TestResult<Value> {
+    eval_at(capability, script, 1_700_000_000)
+}
+
+fn eval_at(capability: &str, script: &str, seconds: u64) -> TestResult<Value> {
     let output = Harness::<PythonProvider>::get(component()?)
-        .clock(UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+        .clock(UNIX_EPOCH + Duration::from_secs(seconds))
         .call(capability, json!({"script": script}))?;
     assert_eq!(output.status, 0, "{}", output.stderr);
     Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+#[test]
+fn each_call_gets_fresh_randomness_and_its_own_clock() -> TestResult<()> {
+    let script = "import json, random, secrets, time\nprint(json.dumps([random.random(), secrets.token_hex(), time.time()]))";
+    let first = eval_at("python.eval", script, 1_700_000_000)?;
+    let second = eval_at("python.eval", script, 1_700_000_001)?;
+    assert_ne!(first[0], second[0]);
+    assert_ne!(first[1], second[1]);
+    assert_eq!(first[2], 1_700_000_000.0);
+    assert_eq!(second[2], 1_700_000_001.0);
+    Ok(())
+}
+
+#[test]
+fn failed_entropy_import_stops_the_script() -> wasmtime::Result<()> {
+    use wasmtime::{
+        Engine, Store,
+        component::{Component, Linker, Resource, ResourceType},
+    };
+
+    // The testkit has no entropy override. Supply just the streams a silent script needs.
+    let engine = Engine::default();
+    let component = Component::from_file(&engine, component().unwrap())?;
+    let mut linker = Linker::new(&engine);
+    let mut streams = linker.instance("dekopon:stdio/streams@0.1.0")?;
+    streams.resource("writer", ResourceType::host::<()>(), |_, _| Ok(()))?;
+    streams.func_wrap("stdout", |_, ()| Ok((Resource::<()>::new_own(0),)))?;
+    streams.func_wrap("write-stderr", |_, (text,): (String,)| {
+        assert!(text.is_empty(), "{text}");
+        Ok(())
+    })?;
+    linker.instance("dekopon:random/source@0.1.0")?.func_wrap(
+        "get-random-bytes",
+        |_, (_length,): (u32,)| -> wasmtime::Result<(Vec<u8>,)> {
+            Err(wasmtime::Error::msg("OS entropy unavailable"))
+        },
+    )?;
+    linker.define_unknown_imports_as_traps(&component)?;
+    let run = |script: &str| -> wasmtime::Result<_> {
+        let mut store = Store::new(&engine, ());
+        let instance = linker.instantiate(&mut store, &component)?;
+        let invoke =
+            instance.get_typed_func::<(&str, &str), (Result<(), u8>,)>(&mut store, "invoke")?;
+        let input = json!({"script": script}).to_string();
+        invoke.call(&mut store, ("python.eval", &input))
+    };
+    assert_eq!(run("import random, secrets")?, (Ok(()),));
+    for script in [
+        "import random; random.random()",
+        "import secrets; secrets.token_hex()",
+    ] {
+        let cause = run(script).unwrap_err();
+        assert_eq!(cause.root_cause().to_string(), "OS entropy unavailable");
+    }
+    Ok(())
 }
 
 #[test]

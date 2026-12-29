@@ -146,7 +146,7 @@ fn default_component_has_numeric_time_and_denies_tables_and_escape() {
     #[cfg(not(feature = "tables"))]
     {
         let denied = failure("import dekopon_tables").unwrap();
-        assert!(denied.starts_with("ImportError: "), "{denied}");
+        assert_eq!(denied, "ImportError: import of 'dekopon_tables' is not permitted\n");
     }
     #[cfg(feature = "tables")]
     assert_eq!(
@@ -155,17 +155,6 @@ fn default_component_has_numeric_time_and_denies_tables_and_escape() {
         json!([[7]])
     );
 
-    for script in [
-        "open('/tmp/escape')",
-        "import socket",
-        "import os",
-        "import sys\nsys.modules",
-        "import json.decoder",
-        "().__class__.__base__.__subclasses__()",
-    ] {
-        let denied = failure(script).unwrap();
-        assert!(!denied.is_empty(), "{script}");
-    }
         })
         .expect("component test thread")
         .join()
@@ -206,14 +195,27 @@ print(json.dumps([math.sqrt(4), collections.deque([1,2]).pop(),
             assert_eq!(decimal_tuple, json!([0, [1, 5], -1]), "{decimal_tuple}");
             let re = eval("import re\nimport json; print(json.dumps([re.split(',', 'a,b,c', 1), re.findall(r'[[\\]]', 'x[y]z')]))").unwrap();
             assert_eq!(re, json!([["a", "b,c"], ["[", "]"]]), "{re}");
-            for (script, kind) in [
-                ("from collections import namedtuple", "ImportError"),
-                ("import collections\ncollections.namedtuple", "AttributeError"),
-            ] {
-                let denied = failure(script).unwrap();
-                assert!(denied.starts_with(&format!("{kind}: ")), "{script}: {denied}");
-            }
             for (script, kind, message) in [
+                (
+                    "from collections import namedtuple",
+                    "ImportError",
+                    "cannot import name 'namedtuple' from 'collections'",
+                ),
+                (
+                    "import collections\ncollections.namedtuple",
+                    "AttributeError",
+                    "module 'collections' has no attribute 'namedtuple'",
+                ),
+                (
+                    "().__class__.__base__.__subclasses__()",
+                    "AttributeError",
+                    "type object 'object' has no attribute '__subclasses__'",
+                ),
+                (
+                    "type.__subclasses__",
+                    "AttributeError",
+                    "type object 'type' has no attribute '__subclasses__'",
+                ),
                 (
                     "import io\nio.open('x')",
                     "AttributeError",
@@ -234,13 +236,21 @@ print(json.dumps([math.sqrt(4), collections.deque([1,2]).pop(),
                 let output = failure(script).unwrap();
                 assert_eq!(output, format!("{kind}: {message}\n"), "{script}");
             }
-            for script in ["import hashlib", "import hmac", "import ssl"] {
-                let output = failure(script).unwrap();
-                assert!(output.starts_with("ImportError: "), "{script}: {output}");
+            for name in [
+                "hashlib", "hmac", "ssl", "os", "socket", "subprocess", "ctypes",
+                "pathlib", "threading", "tkinter", "webbrowser", "_dekopon_policy",
+                "sys.modules", "warnings", "json.decoder", "re._parser",
+            ] {
+                assert_eq!(
+                    failure(&format!("import {name}")).unwrap(),
+                    format!("ImportError: import of '{name}' is not permitted\n"),
+                );
             }
-            for name in ["os", "socket", "subprocess"] {
-                let output = failure(&format!("import {name}")).unwrap();
-                assert!(output.starts_with("ImportError: "), "{output}");
+            for name in ["input", "breakpoint", "eval", "exec", "compile"] {
+                assert_eq!(
+                    failure(&format!("{name}()")).unwrap(),
+                    format!("NameError: name '{name}' is not defined\n"),
+                );
             }
         })
         .unwrap()
