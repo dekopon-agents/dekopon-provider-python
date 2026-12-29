@@ -723,6 +723,53 @@ async fn built_python_and_turso_cross_read_persisted_rows_both_directions() -> T
     Ok(())
 }
 
+include!("../src/modules.rs");
+
+#[tokio::test(flavor = "multi_thread")]
+async fn both_interpreters_load_every_allowed_module_and_its_dependencies() -> TestResult<()> {
+    let root = tempfile::tempdir()?;
+    let host = StorageHost::open(
+        root.path().canonicalize()?.join("storage"),
+        StorageLimits::default(),
+    )?;
+    let registry = BrokerProviderRegistry::load_with_storage(
+        [component()?],
+        BrokerHostLimits::default(),
+        Some(host.clone()),
+    )
+    .await?;
+    for (capability, extra) in [("python.eval", ""), ("python.sqlite-eval", ", sqlite3")] {
+        let script = format!(
+            r#"import sys, {}{extra}
+match = re.fullmatch(r'a \s+ b  # gap', 'a b', re.VERBOSE)
+try:
+    json.loads('[')
+except json.JSONDecodeError as error:
+    pos = error.pos
+with decimal.localcontext() as ctx:
+    ctx.prec = 3
+    ratio = str(decimal.Decimal(1) / 7)
+rows = list(csv.reader(['x\ty'], dialect='excel-tab'))
+text = [s.encode(codec).decode(codec) for s, codec in [('a', 'ascii'), ('é', 'latin-1'), ('€', 'utf8')]]
+print(json.dumps([match.group(), pos, ratio, rows, text]))"#,
+            ALLOWED_MODULES.join(", ")
+        );
+        let result = call(
+            &registry,
+            &host,
+            "python",
+            capability,
+            json!({"script": script}),
+        )
+        .await?;
+        assert_eq!(
+            result,
+            json!(["a b", 1, "0.143", [["x", "y"]], ["a", "é", "€"]])
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn sqlite_eval_supports_broker_entropy_utc_datetime_and_statistics() -> TestResult<()> {
     let root = tempfile::tempdir().unwrap();

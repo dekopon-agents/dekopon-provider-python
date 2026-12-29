@@ -128,7 +128,6 @@ fn interpreter_with_sql(sql: bool) -> Result<Interpreter, PythonError> {
     let interpreter = builder
         .add_native_modules(&definitions)
         .init_hook(move |vm| ready.set(Some(disable_native_time(&mut vm.state))))
-        .add_frozen_modules(rustpython_pylib::FROZEN_STDLIB)
         .add_frozen_modules(include!(concat!(env!("OUT_DIR"), "/invocation_frozen.rs")))
         .build();
     initialized

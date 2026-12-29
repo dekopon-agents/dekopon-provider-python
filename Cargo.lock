@@ -2352,6 +2352,8 @@ dependencies = [
  "rand_core 0.9.5",
  "rustpython-common",
  "rustpython-pylib",
+ "rustpython-ruff_python_ast",
+ "rustpython-ruff_python_parser",
  "rustpython-stdlib",
  "rustpython-vm",
  "schemars 1.2.2",
@@ -5690,8 +5692,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f1878a8c2fb45dfcbcee1d4bba8d4a3d9b65c4f20dc70d08179c3efa223bbab"
 dependencies = [
  "glob",
- "rustpython-compiler-core",
- "rustpython-derive",
 ]
 
 [[package]]

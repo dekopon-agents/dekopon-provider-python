@@ -1,5 +1,92 @@
-// Adapt only authority-bearing entry points of the locked frozen standard library.
-use std::{env, fs, io, path::PathBuf};
+// Freeze the imports of the locked standard library after applying the provider overrides.
+use rustpython_ruff_python_ast::{ExceptHandler, Stmt};
+use std::{
+    collections::{HashMap, HashSet},
+    env, fs, io,
+    path::{Path, PathBuf},
+};
+
+include!("src/modules.rs");
+
+fn module_path(name: &str) -> PathBuf {
+    name.split('.').collect()
+}
+
+// Follow module-level imports and their fallbacks in the locked sources. Once the
+// guard is installed, function bodies can only import already-loaded public modules.
+fn imports(body: &[Stmt], package: &Path, pending: &mut Vec<PathBuf>) {
+    for stmt in body {
+        match stmt {
+            Stmt::Import(i) => pending.extend(i.names.iter().map(|n| module_path(n.name.as_str()))),
+            Stmt::ImportFrom(i) => {
+                let mut base = PathBuf::new();
+                if i.level > 0 {
+                    base.push(package);
+                    for _ in 1..i.level {
+                        base.pop();
+                    }
+                }
+                if let Some(module) = &i.module {
+                    base.push(module_path(module.as_str()));
+                }
+                // A name in a from-list can itself be a submodule (e.g. json.scanner).
+                pending.extend(i.names.iter().map(|n| base.join(n.name.as_str())));
+                pending.push(base);
+            }
+            Stmt::Try(t) => {
+                imports(&t.body, package, pending);
+                for ExceptHandler::ExceptHandler(handler) in &t.handlers {
+                    imports(&handler.body, package, pending);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn freeze(lib: &Path, frozen: &Path, mut patches: HashMap<&Path, String>) -> io::Result<()> {
+    // Cargo reuses OUT_DIR even when a module is removed from the policy.
+    if frozen.try_exists()? {
+        fs::remove_dir_all(frozen)?;
+    }
+    // Private imports in policy::install and RustPython's startup codecs.
+    let codecs = ["encodings.ascii", "encodings.latin_1", "encodings.utf_8"];
+    let mut pending = ALLOWED_MODULES
+        .iter()
+        .copied()
+        .chain(["heapq", "numbers"])
+        .chain(codecs)
+        .map(module_path)
+        .collect::<Vec<_>>();
+    // The policy supplies native _io, and RustPython has native _abc.
+    let mut seen = HashSet::from([module_path("io"), module_path("_py_abc")]);
+    while let Some(path) = pending.pop() {
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        let mut file = path.join("__init__.py");
+        if !lib.join(&file).try_exists()? {
+            file = path.with_extension("py");
+        }
+        let source = match patches.remove(file.as_path()) {
+            Some(source) => source,
+            None if lib.join(&file).try_exists()? => fs::read_to_string(lib.join(&file))?,
+            None => continue, // Native module or imported attribute.
+        };
+        let package = file.parent().ok_or_else(|| changed(file.display()))?;
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            pending.push(parent.to_owned());
+        }
+        let parsed = rustpython_ruff_python_parser::parse_module(&source)
+            .map_err(|error| changed(format!("{}: {error}", file.display())))?;
+        imports(&parsed.syntax().body, package, &mut pending);
+        fs::create_dir_all(frozen.join(package))?;
+        fs::write(frozen.join(&file), source).map_err(|error| {
+            io::Error::new(error.kind(), format!("freeze {}: {error}", file.display()))
+        })?;
+    }
+    Ok(())
+}
 
 fn changed(detail: impl std::fmt::Display) -> io::Error {
     io::Error::new(
@@ -58,6 +145,7 @@ fn drop_warnings(source: &mut String) -> io::Result<()> {
 
 fn main() -> io::Result<()> {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=src/modules.rs");
     println!("cargo:rerun-if-changed=src/python/time.py");
     let out = PathBuf::from(
         env::var_os("OUT_DIR")
@@ -67,20 +155,11 @@ fn main() -> io::Result<()> {
             })?,
     );
     let frozen = out.join("invocation_stdlib");
-    fs::create_dir_all(frozen.join("re")).map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!("create frozen stdlib directory: {error}"),
-        )
-    })?;
+    let mut patches = HashMap::new();
     let lib = PathBuf::from(rustpython_pylib::LIB_PATH);
     let read = |name: &str| {
         fs::read_to_string(lib.join(name))
             .map_err(|error| io::Error::new(error.kind(), format!("read {name}: {error}")))
-    };
-    let write = |name: &str, source: String| {
-        fs::write(frozen.join(name), source)
-            .map_err(|error| io::Error::new(error.kind(), format!("freeze {name}: {error}")))
     };
 
     let mut random = read("random.py")?;
@@ -114,11 +193,11 @@ fn main() -> io::Result<()> {
         "if hasattr(_os, \"fork\"):\n    _os.register_at_fork(after_in_child=_inst.seed)",
         "",
     )?;
-    write("random.py", random)?;
+    patches.insert(Path::new("random.py"), random);
     let mut secrets = read("secrets.py")?;
     replace(&mut secrets, "from hmac import compare_digest", "")?;
     replace(&mut secrets, "           'compare_digest',", "")?;
-    write("secrets.py", secrets)?;
+    patches.insert(Path::new("secrets.py"), secrets);
     let mut datetime = read("_pydatetime.py")?;
     replace(&mut datetime, "import sys", "")?;
     replace(
@@ -136,16 +215,19 @@ fn main() -> io::Result<()> {
         let end = start + locate(&datetime[start..], END)? + END.len();
         datetime.replace_range(start..end, "");
     }
-    write("_pydatetime.py", datetime)?;
+    patches.insert(Path::new("_pydatetime.py"), datetime);
     // re's deprecation and nested-set warnings import `warnings` at call time, which the guest
     // guard refuses; drop the warning, keep the result. The rest of `re` stays frozen upstream.
     for module in ["re/__init__.py", "re/_parser.py"] {
         let mut source = read(module)?;
         drop_warnings(&mut source)?;
-        write(module, source)?;
+        patches.insert(Path::new(module), source);
     }
-    fs::copy("src/python/time.py", frozen.join("time.py"))
-        .map_err(|error| io::Error::new(error.kind(), format!("freeze UTC time.py: {error}")))?;
+    patches.insert(
+        Path::new("time.py"),
+        fs::read_to_string("src/python/time.py")?,
+    );
+    freeze(&lib, &frozen, patches)?;
     fs::write(
         out.join("invocation_frozen.rs"),
         format!("rustpython_vm::py_freeze!(dir = {:?})", frozen),

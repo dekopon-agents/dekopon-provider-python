@@ -19,6 +19,8 @@ http = []
 tables = ["dep:datafusion", "dep:tokio"]
 
 [build-dependencies]
+rustpython-ruff_python_ast = "=0.15.8"
+rustpython-ruff_python_parser = "=0.15.8"
 rustpython-pylib = { version = "=0.5.0", default-features = false }
 
 [dependencies]
@@ -41,7 +43,6 @@ schemars = "=1.2.2"
 getrandom = "=0.3.4"
 num-traits = "=0.2.19"
 rustpython-common = "=0.5.0"
-rustpython-pylib = { version = "=0.5.0", default-features = false, features = ["freeze-stdlib"] }
 rustpython-stdlib = { version = "=0.5.0", default-features = false, features = ["compiler"] }
 rustpython-vm = { version = "=0.5.0", default-features = false, features = ["compiler", "gc", "encodings", "freeze-stdlib"] }
 serde = { version = "=1.0.229", features = ["derive"] }
@@ -92,8 +93,7 @@ datafusion-physical-plan = { git = "https://github.com/dekopon-agents/datafusion
 datafusion-pruning = { git = "https://github.com/dekopon-agents/datafusion.git", rev = "a07792dfe6246662d8371fd72e513c0aa159f0e2" }
 datafusion-session = { git = "https://github.com/dekopon-agents/datafusion.git", rev = "a07792dfe6246662d8371fd72e513c0aa159f0e2" }
 datafusion-sql = { git = "https://github.com/dekopon-agents/datafusion.git", rev = "a07792dfe6246662d8371fd72e513c0aa159f0e2" }
-# RustPython 0.5.0 with this provider's changes. `rustpython-pylib` stays on crates.io: the fork's
-# folder also holds Python's own test suite, which `freeze-stdlib` would compile into the component.
+# RustPython 0.5.0 with this provider's changes. build.rs selects Python sources from crates.io.
 rustpython-codegen = { git = "https://github.com/dekopon-agents/RustPython", rev = "32d6806e5c8852de9eead3aab4189af41977868f" }
 rustpython-common = { git = "https://github.com/dekopon-agents/RustPython", rev = "32d6806e5c8852de9eead3aab4189af41977868f" }
 rustpython-compiler = { git = "https://github.com/dekopon-agents/RustPython", rev = "32d6806e5c8852de9eead3aab4189af41977868f" }
