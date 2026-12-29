@@ -3,32 +3,8 @@ use rustpython_vm::{
     builtins::{PyDictRef, PyStrInterned, PyType},
 };
 
-const ALLOWED_MODULES: &[&str] = &[
-    "json",
-    "re",
-    "yaml",
-    "time",
-    "math",
-    "random",
-    "secrets",
-    "datetime",
-    "statistics",
-    "collections",
-    "itertools",
-    "functools",
-    "decimal",
-    "fractions",
-    "csv",
-    "io",
-    "base64",
-    "dekopon_numeric",
-    #[cfg(feature = "tables")]
-    "dekopon_tables",
-    #[cfg(feature = "http")]
-    "dekopon_requests",
-    #[cfg(feature = "http")]
-    "dekopon_subshell",
-];
+include!("modules.rs");
+
 const REMOVED_BUILTINS: [&str; 6] = ["open", "input", "breakpoint", "compile", "eval", "exec"];
 const DENIED_MODULES: [&str; 14] = [
     "sys",

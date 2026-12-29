@@ -17,6 +17,14 @@ fn component_has_exact_combined_toolkit_authority() {
     );
     let bytes = std::fs::read(std::env::var_os("DEKOPON_PROVIDER_COMPONENT").unwrap())
         .expect("built component bytes");
+    for module in ["asyncio.base_events", "tkinter.ttk", "unittest.case"] {
+        assert!(
+            !bytes
+                .windows(module.len())
+                .any(|window| window == module.as_bytes()),
+            "component embeds unused frozen module {module}"
+        );
+    }
     #[cfg(not(feature = "tables"))]
     assert!(
         !bytes

@@ -125,8 +125,9 @@ lists every change:
 - String precision and `zfill` count characters. With no separator, `split` and `rsplit` recognize all Python whitespace.
 
 The other RustPython packages come from elsewhere. `rustpython-ruff_*` are on crates.io, as the fork's own manifest has them.
-`rustpython-pylib` stays on crates.io, because a build from the fork's folder would freeze Python's own test suite into the
-component. `rustpython-stdlib` is a copy in `patches/`, because the fork does not have its fixes yet: it reads JSON numbers by
+`build.rs` applies the provider overrides to the crates.io `rustpython-pylib` sources and follows imports from
+`src/modules.rs` and interpreter startup to select the files to freeze.
+The `rustpython-stdlib` copy in `patches/` includes fixes pending in the fork. It reads JSON numbers by
 JSON's grammar, escapes every control character correctly, reads quoted CSV fields across lines and checks CSV escapes
 ([its notes](patches/rustpython-stdlib/README.dekopon.md)).
 

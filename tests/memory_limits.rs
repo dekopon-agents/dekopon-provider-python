@@ -130,8 +130,8 @@ fn five_4_mib_child_answers_can_be_read_in_a_row() -> TestResult<()> {
 
 #[test]
 fn holding_too_many_4_mib_child_answers_is_a_memory_error() -> TestResult<()> {
-    // Eight fit beside the interpreter. The testkit wants every child it is given to be run.
-    const ANSWERS: usize = 9;
+    // Ten fit beside the interpreter. The testkit wants every child it is given to be run.
+    const ANSWERS: usize = 11;
     for held in ["s.run('fs cat big')", "s.run('fs cat big').stdout"] {
         let child = ChildScript {
             script: "fs cat big".to_owned(),
