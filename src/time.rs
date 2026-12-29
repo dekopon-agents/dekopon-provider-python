@@ -30,7 +30,7 @@ pub(crate) mod time_module {
     use rustpython_vm::{PyResult, VirtualMachine};
 
     #[pyfunction]
-    fn time(vm: &VirtualMachine) -> PyResult<f64> {
+    pub(crate) fn time(vm: &VirtualMachine) -> PyResult<f64> {
         super::CLOCKS.with(|slot| {
             slot.borrow()
                 .as_ref()

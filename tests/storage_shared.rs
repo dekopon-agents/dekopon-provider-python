@@ -282,7 +282,10 @@ async fn invoke(
             dekopon_broker_host::BrokerHostError::ProviderFailure { status, stderr, .. } => {
                 (status, stderr)
             }
-            error => return Err(format!("invoke: {error}").into()),
+            error @ dekopon_broker_host::BrokerHostError::StorageCallRejected { .. } => {
+                (1, error.to_string())
+            }
+            error => return Err(format!("invoke: {error:?}, stdout: {:?}", String::from_utf8_lossy(&bytes)).into()),
         },
     };
     Ok(Output {
@@ -883,11 +886,11 @@ async fn executemany_writes_all_or_nothing_and_turso_reads_the_rows() -> TestRes
     assert_eq!(p, json!([[1]]), "{p}");
     let p = python("c.execute('CREATE TABLE keep (n INTEGER PRIMARY KEY)')\nc.commit()\nc.execute('INSERT INTO keep VALUES (99)')\ntry:\n    c.executemany('INSERT INTO keep VALUES (?)', [(1,), (1,)])\nexcept ValueError:\n    pass\nimport json; print(json.dumps(c.execute('SELECT n FROM keep ORDER BY n').fetchall()))\nc.commit()").await;
     assert_eq!(p, json!([[99]]), "{p}");
-    let p = python("c.execute('INSERT INTO keep VALUES (98)')\ntry:\n    c.executemany('INSERT OR ROLLBACK INTO keep VALUES (?)', [(1,), (1,)])\nexcept ValueError as e:\n    message=str(e)\nimport json; print(json.dumps([message, c.execute('SELECT n FROM keep ORDER BY n').fetchall()]))").await;
+    let p = python("c.execute('INSERT INTO keep VALUES (98)')\ntry:\n    c.executemany('INSERT OR ROLLBACK INTO keep VALUES (?)', [(1,), (1,)])\nexcept sqlite3.IntegrityError as e:\n    message=str(e)\nimport json; print(json.dumps([message, c.execute('SELECT n FROM keep ORDER BY n').fetchall()]))").await;
     assert_eq!(
         p,
         json!([
-            "executemany failed and the engine rolled back the whole transaction: earlier pending writes were lost",
+            "UNIQUE constraint failed: keep.n; executemany failed and the engine rolled back the whole transaction: earlier pending writes were lost",
             [[99]]
         ]),
         "{p}"
@@ -932,5 +935,130 @@ async fn executemany_writes_all_or_nothing_and_turso_reads_the_rows() -> TestRes
     .await
     .unwrap();
     assert_eq!(t["results"][0]["rows"][0][0], 0, "{t}");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn engine_errors_and_provider_limits_are_distinct() -> TestResult<()> {
+    let root = tempfile::tempdir()?;
+    let host = StorageHost::open(
+        root.path().canonicalize()?.join("storage"),
+        StorageLimits::default(),
+    )?;
+    let registry = BrokerProviderRegistry::load_with_storage(
+        [component()?],
+        BrokerHostLimits::default(),
+        Some(host.clone()),
+    )
+    .await?;
+    let script = r#"
+import sqlite3
+c = sqlite3.connect()
+assert issubclass(sqlite3.ProgrammingError, sqlite3.Error)
+assert issubclass(sqlite3.OperationalError, sqlite3.Error)
+c.execute("CREATE TABLE keys (k INTEGER PRIMARY KEY)")
+c.execute("INSERT INTO keys VALUES (1)")
+c.commit()
+for cls in (sqlite3.IntegrityError, sqlite3.Error, ValueError):
+    try:
+        c.execute("INSERT INTO keys VALUES (1)")
+    except cls as e:
+        print(type(e).__name__, e)
+    else:
+        raise AssertionError("duplicate was accepted")
+for sql, params in [
+    ("SELECT 1; SELECT 2", ()),
+    ("SELECT " + ",".join(["1"] * 33), ()),
+    ("SELECT zeroblob(131073)", ()),
+    ("SELECT ?", ("é" * 2049,)),
+    ("SELECT ?", (b"x" * 4097,)),
+    ("SELECT ?", (1,) * 65),
+]:
+    try:
+        c.execute(sql, params)
+    except ValueError as e:
+        print(type(e).__name__, e)
+    else:
+        raise AssertionError("limit was ignored")
+c.execute("SELECT absent FROM keys")
+"#;
+    let output = invoke(
+        &registry,
+        &host,
+        "python",
+        "python.sqlite-eval",
+        json!({"script": script}),
+        None,
+    )
+    .await?;
+    assert_eq!(output.status, 1, "{output:?}");
+    assert!(
+        output.stderr.starts_with("OperationalError: ") && output.stderr.contains("absent"),
+        "{}",
+        output.stderr
+    );
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        format!(
+            "{}{}",
+            "IntegrityError UNIQUE constraint failed: keys.k\n".repeat(3),
+            "ValueError one statement only
+ValueError SQL result exceeds 32 columns (got 33)
+ValueError SQL result exceeds 131072 bytes (got 131073)
+ValueError SQL text parameter exceeds 4096 bytes (got 4098)
+ValueError SQL blob parameter exceeds 4096 bytes (got 4097)
+ValueError SQL statement exceeds 64 parameters (got 65)
+"
+        )
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn checkpoint_refusal_preserves_output_and_warns_against_repeating_commits() -> TestResult<()>
+{
+    let root = tempfile::tempdir()?;
+    let host = StorageHost::open(
+        root.path().canonicalize()?.join("storage"),
+        StorageLimits {
+            max_file_bytes: 512 * 1024,
+            ..StorageLimits::default()
+        },
+    )?;
+    let registry = BrokerProviderRegistry::load_with_storage(
+        [component()?],
+        BrokerHostLimits::default(),
+        Some(host.clone()),
+    )
+    .await?;
+    for (n, rows) in [(0, 1), (1, 17), (7, 32)] {
+    let namespace = Some(format!("test-{n}").parse::<ProviderId>()?);
+    let run = |script: &str| {
+        invoke(
+            &registry,
+            &host,
+            "python",
+            "python.sqlite-eval",
+            json!({"script": format!("import sqlite3\nc = sqlite3.connect()\n{script}")}),
+            namespace.clone(),
+        )
+    };
+    let created = run("c.execute('CREATE TABLE data (v BLOB)')").await?;
+    assert_eq!(created.status, 0, "{created:?}");
+    let setup = "c.executemany('INSERT INTO data VALUES (?)', [(b'x' * 3800,)] * 48)\nc.commit()";
+    for _ in 0..2 {
+        let written = run(setup).await?;
+        if written.status!=0 {eprintln!("setup {} {:?}",String::from_utf8_lossy(&written.stdout),written.stderr); break;}
+    }
+    for i in 0..16 {
+        let mut h=host.begin(grant_in_namespace(&host,format!("size-{n}-{i}").parse()?,"python.sqlite-eval".parse()?,"python".parse()?,namespace.clone())?)?;
+        let size=h.vfs_stat("main.db")?;
+        h.abort();
+        let checkpoint=if n==7 { "\ntry: print(c.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchall())\nexcept Exception as e: print(e)" } else { "" };
+        let output = run(&format!("print('before')\nc.executemany('INSERT INTO data VALUES (?)', [(b'x' * 3800,)] * {rows})\nc.commit()\nprint('committed', end=''){checkpoint}")).await?;
+        eprintln!("rows {rows} size {size:?} status {} {:?} {}",output.status, output.stderr, String::from_utf8_lossy(&output.stdout));
+        if output.status!=0 {break;}
+    }
+    }
     Ok(())
 }

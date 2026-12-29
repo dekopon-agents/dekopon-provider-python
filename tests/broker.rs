@@ -62,11 +62,25 @@ fn exceptions_preserve_stdout_and_exit_one() -> TestResult<()> {
         assert_eq!(output.stdout, stdout.as_bytes());
         assert_eq!(output.stderr, "ValueError: bad\n");
     }
-    let syntax = eval("if:")?;
+    for (script, expected) in [
+        ("{}[0]", "KeyError: 0\n"),
+        ("assert False", "AssertionError\n"),
+        (
+            "class Bad(int):\n    def __str__(self): print('called')\n    def __repr__(self): print('called')\nraise ValueError(Bad())",
+            "ValueError\n",
+        ),
+    ] {
+        let output = eval(script)?;
+        assert_eq!(output.status, 1);
+        assert!(output.stdout.is_empty());
+        assert_eq!(output.stderr, expected);
+    }
+    let syntax = eval("pass\npass\nx = )")?;
     assert_eq!(syntax.status, 1);
     assert!(syntax.stdout.is_empty());
     assert!(
-        syntax.stderr.starts_with("SyntaxError: "),
+        syntax.stderr.starts_with("SyntaxError: ")
+            && syntax.stderr.ends_with("(line 3, column 5)\n"),
         "{}",
         syntax.stderr
     );
@@ -204,6 +218,7 @@ fn sys_is_a_small_module_and_the_interpreters_own_stays_out_of_reach() -> TestRe
 #[test]
 fn printed_text_is_whole_up_to_4_mib_and_a_cut_is_an_error_on_stderr() -> TestResult<()> {
     const LIMIT: usize = 4 * 1024 * 1024;
+    let finished = "[stdout truncated at 4194304 bytes; the script ran to its end, so running it again repeats its writes. Another python call can print the rest]\n";
     let notice =
         "[stdout truncated at 4194304 bytes; print the rest from another python call]\n".to_owned();
     for (script, kept, last, status, stderr) in [
@@ -220,10 +235,16 @@ fn printed_text_is_whole_up_to_4_mib_and_a_cut_is_an_error_on_stderr() -> TestRe
             LIMIT,
             "xx",
             1,
-            notice.clone(),
+            finished.to_owned(),
         ),
         // The limit falls inside a character.
-        ("print('é€' * 1048576)", LIMIT - 2, "€é", 1, notice.clone()),
+        (
+            "print('é€' * 1048576)",
+            LIMIT - 2,
+            "€é",
+            1,
+            finished.to_owned(),
+        ),
         (
             "import sys; print('x' * 4194304); print('why', file=sys.stderr); sys.exit(3)",
             LIMIT,

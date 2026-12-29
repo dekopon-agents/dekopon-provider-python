@@ -1,5 +1,7 @@
 //! Invocation-only sqlite3 subset over the same connection and WAL adapter as turso.exec.
-use dekopon_turso_sql_io::turso_core::{Connection, IO, Numeric, StepResult, Value};
+use dekopon_turso_sql_io::turso_core::{
+    Connection, IO, LimboError, Numeric, Statement, StepResult, Value,
+};
 use rustpython_vm::{
     AsObject, PyPayload, PyResult, VirtualMachine, builtins::PyUtf8StrRef, function::FuncArgs,
     pyclass,
@@ -11,6 +13,8 @@ use std::{
     sync::Arc,
 };
 
+use sqlite_module::engine_error;
+
 type EngineHandle = (Arc<Connection>, Arc<dyn IO>);
 thread_local! {
     static CURRENT: RefCell<Option<EngineHandle>> = RefCell::new(None);
@@ -20,7 +24,7 @@ pub(crate) fn with_connection<T>(
     connection: &Arc<Connection>,
     engine: &Arc<dyn IO>,
     run: impl FnOnce() -> T,
-) -> Result<T, String> {
+) -> Result<T, LimboError> {
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
@@ -33,7 +37,7 @@ pub(crate) fn with_connection<T>(
     // The VM can exit with a live write transaction on either success or exception.
     // Discard it before the shared adapter checkpoints committed WAL frames.
     if !connection.get_auto_commit() {
-        run_sql_raw(connection, engine, "ROLLBACK")?;
+        execute_no_rows(connection, engine, "ROLLBACK", Vec::new())?;
     }
     Ok(result)
 }
@@ -54,19 +58,49 @@ pub(crate) mod sqlite_module {
 
     fn module_exec(vm: &VirtualMachine, module: &Py<PyModule>) -> PyResult<()> {
         __module_exec(vm, module);
+        module.set_attr("Error", error(vm)?, vm)?;
+        module.set_attr("IntegrityError", integrity_error(vm)?, vm)?;
+        module.set_attr("OperationalError", operational_error(vm)?, vm)?;
         module.set_attr("ProgrammingError", programming_error(vm)?, vm)?;
         Ok(())
     }
 
-    fn programming_error(vm: &VirtualMachine) -> PyResult<PyTypeRef> {
+    fn error(vm: &VirtualMachine) -> PyResult<PyTypeRef> {
         thread_local! { static CLASS: ExceptionClass = const { ExceptionClass::new() }; }
         immutable_exception_type(
             &CLASS,
             vm,
             "sqlite3",
-            "ProgrammingError",
-            vm.ctx.exceptions.exception_type.to_owned(),
+            "Error",
+            vm.ctx.exceptions.value_error.to_owned(),
         )
+    }
+
+    fn integrity_error(vm: &VirtualMachine) -> PyResult<PyTypeRef> {
+        thread_local! { static CLASS: ExceptionClass = const { ExceptionClass::new() }; }
+        immutable_exception_type(&CLASS, vm, "sqlite3", "IntegrityError", error(vm)?)
+    }
+
+    fn operational_error(vm: &VirtualMachine) -> PyResult<PyTypeRef> {
+        thread_local! { static CLASS: ExceptionClass = const { ExceptionClass::new() }; }
+        immutable_exception_type(&CLASS, vm, "sqlite3", "OperationalError", error(vm)?)
+    }
+
+    fn programming_error(vm: &VirtualMachine) -> PyResult<PyTypeRef> {
+        thread_local! { static CLASS: ExceptionClass = const { ExceptionClass::new() }; }
+        immutable_exception_type(&CLASS, vm, "sqlite3", "ProgrammingError", error(vm)?)
+    }
+
+    pub(super) fn engine_error(
+        vm: &VirtualMachine,
+        cause: LimboError,
+        context: &str,
+    ) -> rustpython_vm::builtins::PyBaseExceptionRef {
+        let class = match cause {
+            LimboError::Constraint(_) | LimboError::ForeignKeyConstraint(_) => integrity_error(vm),
+            _ => operational_error(vm),
+        };
+        crate::exception::exception(vm, class, format!("{cause}{context}"))
     }
 
     fn closed_error(vm: &VirtualMachine) -> rustpython_vm::builtins::PyBaseExceptionRef {
@@ -142,35 +176,21 @@ pub(crate) mod sqlite_module {
             }
             let mut stmt = connection
                 .prepare(sql.as_str())
-                .map_err(|_| vm.new_value_error("SQL prepare failed"))?;
-            bind_all(&mut stmt, values.unwrap_or_default(), vm)?;
+                .map_err(|cause| engine_error(vm, cause, ""))?;
+            bind_all(&mut stmt, values.unwrap_or_default())
+                .map_err(|cause| engine_error(vm, cause, ""))?;
             let mut rows = Vec::new();
             let mut bytes = 0;
-            loop {
-                match stmt
-                    .step()
-                    .map_err(|_| vm.new_value_error("SQL step failed"))?
-                {
-                    StepResult::Row => {
-                        if rows.len() >= MAX_ROWS {
-                            return Err(vm.new_value_error("SQL result exceeds 256 rows"));
-                        }
-                        let row = stmt
-                            .row()
-                            .ok_or_else(|| vm.new_value_error("missing SQL row"))?;
-                        let values = row.get_values().cloned().collect::<Vec<_>>();
-                        bytes += values.iter().map(value_size).sum::<usize>();
-                        if bytes > 131_072 || values.len() > 32 {
-                            return Err(vm.new_value_error("SQL result exceeds limit"));
-                        }
-                        rows.push(values);
-                    }
-                    StepResult::IO => engine
-                        .step()
-                        .map_err(|_| vm.new_value_error("SQL I/O failed"))?,
-                    StepResult::Done => break,
-                    _ => return Err(vm.new_value_error("SQL interrupted or busy")),
-                }
+            while next_row(&mut stmt, &engine).map_err(|cause| engine_error(vm, cause, ""))? {
+                check_limit("SQL result", rows.len() + 1, MAX_ROWS, "rows", vm)?;
+                let row = stmt
+                    .row()
+                    .ok_or_else(|| vm.new_value_error("missing SQL row"))?;
+                let values = row.get_values().cloned().collect::<Vec<_>>();
+                check_limit("SQL result", values.len(), 32, "columns", vm)?;
+                bytes += values.iter().map(value_size).sum::<usize>();
+                check_limit("SQL result", bytes, 131_072, "bytes", vm)?;
+                rows.push(values);
             }
             Ok(Cursor {
                 rows: RefCell::new(rows),
@@ -196,14 +216,10 @@ pub(crate) mod sqlite_module {
             let tuples: Vec<rustpython_vm::PyObjectRef> =
                 if let Some(list) = seq_of_parameters.downcast_ref::<PyList>() {
                     let items = list.borrow_vec();
-                    if items.len() > MAX_ROWS {
-                        return Err(vm.new_value_error("executemany exceeds 256 parameter tuples"));
-                    }
+                    check_limit("executemany", items.len(), MAX_ROWS, "parameter tuples", vm)?;
                     items.to_vec()
                 } else if let Some(tuple) = seq_of_parameters.downcast_ref::<PyTuple>() {
-                    if tuple.len() > MAX_ROWS {
-                        return Err(vm.new_value_error("executemany exceeds 256 parameter tuples"));
-                    }
+                    check_limit("executemany", tuple.len(), MAX_ROWS, "parameter tuples", vm)?;
                     tuple.to_vec()
                 } else {
                     return Err(vm.new_type_error(
@@ -235,23 +251,27 @@ pub(crate) mod sqlite_module {
                 run_sql(&connection, &engine, "SAVEPOINT executemany", vm)?;
                 let written = batch
                     .into_iter()
-                    .try_for_each(|values| write_row(&connection, &engine, &sql, values, vm));
+                    .try_for_each(|values| execute_no_rows(&connection, &engine, sql.as_str(), values));
                 match written {
                     Ok(()) => run_sql(&connection, &engine, "RELEASE executemany", vm)?,
                     Err(error) => {
                         if connection.get_auto_commit() {
                             // The engine already rolled back the whole transaction (an
                             // `OR ROLLBACK` conflict clause) and dropped the savepoint.
-                            return Err(vm.new_value_error(if had_pending {
-                                "executemany failed and the engine rolled back the whole \
-                                 transaction: earlier pending writes were lost"
-                            } else {
-                                "executemany failed and the engine rolled back the transaction"
-                            }));
+                            return Err(engine_error(
+                                vm,
+                                error,
+                                if had_pending {
+                                    "; executemany failed and the engine rolled back the whole \
+                                     transaction: earlier pending writes were lost"
+                                } else {
+                                    "; executemany failed and the engine rolled back the transaction"
+                                },
+                            ));
                         }
                         run_sql(&connection, &engine, "ROLLBACK TO executemany", vm)?;
                         run_sql(&connection, &engine, "RELEASE executemany", vm)?;
-                        return Err(error);
+                        return Err(engine_error(vm, error, ""));
                     }
                 }
             }
@@ -370,11 +390,24 @@ fn first_keyword(sql: &str) -> String {
         .to_ascii_lowercase()
 }
 
-fn check_sql(sql: &PyUtf8StrRef, vm: &VirtualMachine) -> PyResult<()> {
-    if sql.as_str().is_empty() || sql.as_str().len() > 4096 {
-        return Err(vm.new_value_error("SQL exceeds 4096 bytes or is empty"));
+fn check_limit(
+    what: &str,
+    size: usize,
+    limit: usize,
+    units: &str,
+    vm: &VirtualMachine,
+) -> PyResult<()> {
+    if size > limit {
+        return Err(vm.new_value_error(format!("{what} exceeds {limit} {units} (got {size})")));
     }
     Ok(())
+}
+
+fn check_sql(sql: &PyUtf8StrRef, vm: &VirtualMachine) -> PyResult<()> {
+    if sql.as_str().is_empty() {
+        return Err(vm.new_value_error("SQL is empty"));
+    }
+    check_limit("SQL statement", sql.as_str().len(), 4096, "bytes", vm)
 }
 
 fn is_write(sql: &PyUtf8StrRef) -> bool {
@@ -385,9 +418,7 @@ fn tuple_values(
     params: &rustpython_vm::builtins::PyTupleRef,
     vm: &VirtualMachine,
 ) -> PyResult<Vec<Value>> {
-    if params.len() > 64 {
-        return Err(vm.new_value_error("too many parameters"));
-    }
+    check_limit("SQL statement", params.len(), 64, "parameters", vm)?;
     params.iter().map(|param| parameter(param, vm)).collect()
 }
 
@@ -399,7 +430,7 @@ fn check_statement(
 ) -> PyResult<usize> {
     let stmt = connection
         .prepare(sql.as_str())
-        .map_err(|_| vm.new_value_error("SQL prepare failed"))?;
+        .map_err(|cause| engine_error(vm, cause, ""))?;
     if !sql.as_str()[stmt.tail_offset()..]
         .trim_matches(|c: char| c.is_whitespace() || c == ';')
         .is_empty()
@@ -412,45 +443,23 @@ fn check_statement(
     Ok(stmt.num_columns())
 }
 
-fn bind_all(
-    stmt: &mut dekopon_turso_sql_io::turso_core::Statement,
-    values: Vec<Value>,
-    vm: &VirtualMachine,
-) -> PyResult<()> {
+fn bind_all(stmt: &mut Statement, values: Vec<Value>) -> Result<(), LimboError> {
     for (index, value) in values.into_iter().enumerate() {
-        let position = NonZeroUsize::MIN
-            .checked_add(index)
-            .ok_or_else(|| vm.new_value_error("too many parameters"))?;
-        stmt.bind_at(position, value)
-            .map_err(|_| vm.new_value_error("SQL binding failed"))?;
+        stmt.bind_at(NonZeroUsize::MIN.saturating_add(index), value)?;
     }
     Ok(())
 }
 
-fn write_row(
-    connection: &Arc<Connection>,
-    engine: &Arc<dyn IO>,
-    sql: &PyUtf8StrRef,
-    values: Vec<Value>,
-    vm: &VirtualMachine,
-) -> PyResult<()> {
-    let mut stmt = connection
-        .prepare(sql.as_str())
-        .map_err(|_| vm.new_value_error("SQL prepare failed"))?;
-    bind_all(&mut stmt, values, vm)?;
+fn next_row(stmt: &mut Statement, engine: &Arc<dyn IO>) -> Result<bool, LimboError> {
     loop {
-        match stmt
-            .step()
-            .map_err(|_| vm.new_value_error("SQL step failed"))?
-        {
-            StepResult::Row => {
-                return Err(vm.new_value_error("executemany statement must not return rows"));
+        match stmt.step()? {
+            StepResult::Row => return Ok(true),
+            StepResult::Done => return Ok(false),
+            StepResult::IO => engine.step()?,
+            StepResult::Busy | StepResult::Sleep { .. } | StepResult::Yield => {
+                return Err(LimboError::Busy);
             }
-            StepResult::IO => engine
-                .step()
-                .map_err(|_| vm.new_value_error("SQL I/O failed"))?,
-            StepResult::Done => return Ok(()),
-            _ => return Err(vm.new_value_error("SQL interrupted or busy")),
+            StepResult::Interrupt => return Err(LimboError::Interrupt),
         }
     }
 }
@@ -479,25 +488,23 @@ fn run_sql(
     sql: &str,
     vm: &VirtualMachine,
 ) -> PyResult<()> {
-    run_sql_raw(connection, engine, sql)
-        .map_err(|detail| vm.new_value_error(format!("transaction {sql} failed: {detail}")))
+    execute_no_rows(connection, engine, sql, Vec::new()).map_err(|cause| engine_error(vm, cause, ""))
 }
 
-fn run_sql_raw(
+fn execute_no_rows(
     connection: &Arc<Connection>,
     engine: &Arc<dyn IO>,
     sql: &str,
-) -> Result<(), String> {
-    let mut stmt = connection.prepare(sql).map_err(|error| error.to_string())?;
-    loop {
-        match stmt.step().map_err(|error| error.to_string())? {
-            StepResult::Done => return Ok(()),
-            StepResult::IO => engine.step().map_err(|error| error.to_string())?,
-            StepResult::Busy => return Err("busy".to_owned()),
-            StepResult::Interrupt => return Err("interrupted".to_owned()),
-            _ => return Err("unexpected transaction step".to_owned()),
-        }
+    values: Vec<Value>,
+) -> Result<(), LimboError> {
+    let mut stmt = connection.prepare(sql)?;
+    bind_all(&mut stmt, values)?;
+    if next_row(&mut stmt, engine)? {
+        return Err(LimboError::InternalError(
+            "unexpected row from SQL write".into(),
+        ));
     }
+    Ok(())
 }
 
 fn parameter(param: &rustpython_vm::PyObjectRef, vm: &VirtualMachine) -> PyResult<Value> {
@@ -525,18 +532,20 @@ fn parameter(param: &rustpython_vm::PyObjectRef, vm: &VirtualMachine) -> PyResul
     }
     if param.class().is(vm.ctx.types.str_type) {
         let string = PyUtf8StrRef::try_from_object(vm, param.clone())?;
-        if string.as_str().len() > 4096 {
-            return Err(vm.new_value_error("SQL text parameter exceeds limit"));
-        }
+        check_limit(
+            "SQL text parameter",
+            string.as_str().len(),
+            4096,
+            "bytes",
+            vm,
+        )?;
         return Ok(Value::build_text(string.as_str().to_owned()));
     }
     if param.class().is(vm.ctx.types.bytes_type)
         && let Some(bytes) = param.downcast_ref::<PyBytes>()
     {
         let bytes = bytes.as_bytes();
-        if bytes.len() > 4096 {
-            return Err(vm.new_value_error("SQL blob parameter exceeds limit"));
-        }
+        check_limit("SQL blob parameter", bytes.len(), 4096, "bytes", vm)?;
         return Ok(Value::from_blob(bytes.to_vec()));
     }
     Err(vm.new_type_error("unsupported SQL parameter"))

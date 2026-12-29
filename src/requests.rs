@@ -1,6 +1,6 @@
 //! Native buffered HTTP facade. Only the broker import supplies transport or authority.
 use rustpython_vm::{
-    PyPayload, PyResult, VirtualMachine,
+    AsObject, PyPayload, PyResult, VirtualMachine,
     builtins::{PyTypeRef, PyUtf8StrRef},
 };
 
@@ -103,9 +103,12 @@ pub(crate) mod requests_module {
 
     use crate::exception::{ExceptionClass, exception, immutable_exception_type};
     use rustpython_vm::{
-        Py,
-        builtins::{PyBytesRef, PyModule},
+        Py, PyObjectRef, atomic_func,
+        builtins::{PyBaseExceptionRef, PyBytesRef, PyModule},
+        function::OptionalArg,
+        protocol::{PyMappingMethods, PySequenceMethods},
         pyclass,
+        types::{AsMapping, AsSequence},
     };
 
     fn module_exec(vm: &VirtualMachine, module: &Py<PyModule>) -> PyResult<()> {
@@ -127,9 +130,18 @@ pub(crate) mod requests_module {
         )
     }
 
+    thread_local! { static HTTP_ERROR: ExceptionClass = const { ExceptionClass::new() }; }
+
     fn http_error(vm: &VirtualMachine) -> PyResult<PyTypeRef> {
-        thread_local! { static CLASS: ExceptionClass = const { ExceptionClass::new() }; }
-        immutable_exception_type(&CLASS, vm, "dekopon_requests", "HTTPError", error(vm)?)
+        immutable_exception_type(&HTTP_ERROR, vm, "dekopon_requests", "HTTPError", error(vm)?)
+    }
+
+    pub(crate) fn is_redirect_error(error: &PyBaseExceptionRef, message: &str) -> bool {
+        message.strip_prefix("HTTP status 30").is_some_and(|rest| {
+            rest.get(1..).is_some_and(|suffix| suffix.starts_with(": the redirect to "))
+        })
+            && !message.contains(['\n', '\r'])
+            && HTTP_ERROR.with(|cell| cell.get().is_some_and(|class| error.class().is(class)))
     }
 
     fn json_error(vm: &VirtualMachine) -> PyResult<PyTypeRef> {
@@ -144,10 +156,141 @@ pub(crate) mod requests_module {
     }
 
     #[pyattr]
+    #[pyclass(module = "dekopon_requests", name = "Headers")]
+    #[derive(Debug, Default, Clone, PyPayload)]
+    struct Headers(std::collections::BTreeMap<String, String>);
+
+    impl From<Vec<Header>> for Headers {
+        fn from(headers: Vec<Header>) -> Self {
+            let mut fields = Self::default();
+            for header in headers {
+                let value = String::from_utf8_lossy(&header.value);
+                fields
+                    .0
+                    .entry(header.name.to_ascii_lowercase())
+                    .and_modify(|previous| previous.push_str(", "))
+                    .or_default()
+                    .push_str(&value);
+            }
+            fields
+        }
+    }
+
+    #[pyclass(with(AsMapping, AsSequence))]
+    impl Headers {
+        #[pymethod]
+        fn get(
+            &self,
+            name: PyUtf8StrRef,
+            default: OptionalArg<PyObjectRef>,
+            vm: &VirtualMachine,
+        ) -> PyObjectRef {
+            self.0
+                .get(&name.as_str().to_ascii_lowercase())
+                .map(|s| vm.ctx.new_str(s.as_str()).into())
+                .unwrap_or_else(|| default.unwrap_or_else(|| vm.ctx.none()))
+        }
+
+        #[pymethod]
+        fn items(&self, vm: &VirtualMachine) -> Vec<PyObjectRef> {
+            self.0
+                .iter()
+                .map(|(k, v)| vm.new_tuple((k.as_str(), v.as_str())).into())
+                .collect()
+        }
+    }
+
+    impl AsMapping for Headers {
+        fn as_mapping() -> &'static PyMappingMethods {
+            static MAPPING: PyMappingMethods = PyMappingMethods {
+                length: atomic_func!(|obj, _| Ok(Headers::mapping_downcast(obj).0.len())),
+                subscript: atomic_func!(|obj, key, vm| {
+                    let name: &str = key.try_to_value(vm)?;
+                    Headers::mapping_downcast(obj)
+                        .0
+                        .get(&name.to_ascii_lowercase())
+                        .map(|s| vm.ctx.new_str(s.as_str()).into())
+                        .ok_or_else(|| vm.new_key_error(key.to_owned()))
+                }),
+                ass_subscript: None,
+            };
+            &MAPPING
+        }
+    }
+
+    impl AsSequence for Headers {
+        fn as_sequence() -> &'static PySequenceMethods {
+            static SEQUENCE: PySequenceMethods = PySequenceMethods {
+                contains: atomic_func!(|obj, key, vm| {
+                    let name: &str = key.try_to_value(vm)?;
+                    Ok(Headers::sequence_downcast(obj)
+                        .0
+                        .contains_key(&name.to_ascii_lowercase()))
+                }),
+                ..PySequenceMethods::NOT_IMPLEMENTED
+            };
+            &SEQUENCE
+        }
+    }
+
+    fn single_line(value: &str) -> String {
+        value.replace(
+            |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'),
+            " ",
+        )
+    }
+
+    fn reason(body: &[u8]) -> Option<String> {
+        let Ok(ResponseJson(json)) = serde_json::from_slice(body) else {
+            return None;
+        };
+        let field = ["message", "error", "detail"]
+            .iter()
+            .filter_map(|key| json.get(key)?.as_str())
+            .find(|s| !s.trim().is_empty())?;
+        let mut line = single_line(field);
+        if let Some((end, _)) = line.char_indices().nth(300) {
+            line.truncate(end);
+            line.push('…');
+        }
+        Some(line)
+    }
+
+    impl Headers {
+        fn wait(&self, vm: &VirtualMachine) -> PyResult<Option<u64>> {
+            let mut deadline = None;
+            if let Some(value) = self.0.get("retry-after") {
+                if let Ok(seconds) = value.trim().parse::<u64>() {
+                    return Ok(Some(seconds));
+                }
+                if let Ok(date) = chrono::DateTime::parse_from_rfc2822(value.trim()) {
+                    deadline = Some(date.timestamp());
+                }
+            }
+            if deadline.is_none()
+                && self
+                    .0
+                    .get("x-ratelimit-remaining")
+                    .is_some_and(|v| v.trim() == "0")
+                && let Some(reset) = self.0.get("x-ratelimit-reset")
+                && let Ok(timestamp) = reset.trim().parse::<i64>()
+            {
+                deadline = Some(timestamp);
+            }
+            let Some(deadline) = deadline else {
+                return Ok(None);
+            };
+            let now = crate::time::time_module::time(vm)?.floor() as i64;
+            Ok(Some(deadline.saturating_sub(now).max(0) as u64))
+        }
+    }
+
+    #[pyattr]
     #[pyclass(module = "dekopon_requests", name = "Response")]
     #[derive(Debug, PyPayload)]
     pub(crate) struct Response {
         status: u16,
+        headers: Headers,
         body: Vec<u8>,
     }
 
@@ -160,7 +303,16 @@ pub(crate) mod requests_module {
 
         #[pygetset]
         const fn ok(&self) -> bool {
-            self.status < 400
+            self.status < 400 && !self.redirect()
+        }
+
+        const fn redirect(&self) -> bool {
+            matches!(self.status, 301 | 302 | 303 | 307 | 308)
+        }
+
+        #[pygetset]
+        fn headers(&self) -> Headers {
+            self.headers.clone()
         }
 
         #[pygetset]
@@ -175,34 +327,70 @@ pub(crate) mod requests_module {
 
         #[pymethod]
         fn json(&self, vm: &VirtualMachine) -> PyResult {
-            if self.body.len() > BODY_BYTES {
-                return Err(exception(
+            let limit = |reason: &str| {
+                exception(
                     vm,
                     json_error(vm),
-                    "JSON exceeds the safe-value limits",
-                ));
+                    format!("{reason}; try json.loads(r.text)"),
+                )
+            };
+            if self.body.len() > BODY_BYTES {
+                return Err(limit(&format!("JSON exceeds {BODY_BYTES} bytes")));
             }
-            validate_json_integer_lexemes(&self.body).map_err(|()| {
-                exception(vm, json_error(vm), "JSON exceeds the safe-value limits")
-            })?;
+            check_json_limits(&self.body).map_err(|cause| limit(cause.message()))?;
             let ResponseJson(value) = serde_json::from_slice(&self.body)
-                .map_err(|_| exception(vm, json_error(vm), "invalid JSON response"))?;
+                .map_err(|cause| exception(vm, json_error(vm), format!(
+                    "the body of this HTTP {} answer isn't JSON (line {} column {}); r.text has it",
+                    self.status, cause.line(), cause.column()
+                )))?;
             let value = crate::value::safe_json_to_py(&value, vm)?;
-            crate::value::py_to_safe_json(&value, vm)
-                .map_err(|_| exception(vm, json_error(vm), "JSON exceeds the safe-value limits"))?;
+            crate::value::py_to_safe_json(&value, vm).map_err(|cause| limit(cause.message()))?;
             Ok(value)
         }
 
         #[pymethod]
         fn raise_for_status(&self, vm: &VirtualMachine) -> PyResult<()> {
-            if self.status >= 400 {
-                return Err(exception(
-                    vm,
-                    http_error(vm),
-                    format!("HTTP status {}", self.status),
-                ));
+            if self.ok() {
+                return Ok(());
             }
-            Ok(())
+            let mut message = format!("HTTP status {}", self.status);
+            if self.redirect() {
+                if let Some(location) = self
+                    .headers
+                    .0
+                    .get("location")
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    message.push_str(&format!(
+                        ": the redirect to {} was not followed; get that address yourself",
+                        single_line(location)
+                    ));
+                } else {
+                    message.push_str(
+                        ": the redirect was not followed; no Location header was supplied",
+                    );
+                }
+            } else {
+                let reason = reason(&self.body);
+                if let Some(reason) = &reason {
+                    message.push_str(": ");
+                    message.push_str(reason);
+                }
+                if let Some(seconds) = self.headers.wait(vm)? {
+                    if !message.ends_with(['.', '!', '?']) {
+                        message.push('.');
+                    }
+                    let unit = if seconds == 1 { "second" } else { "seconds" };
+                    message.push_str(&format!(" Try again after {seconds} {unit}"));
+                    if reason.is_some() {
+                        message.push('.');
+                    }
+                }
+                if reason.is_none() {
+                    message.push_str("; r.text has the body");
+                }
+            }
+            Err(exception(vm, http_error(vm), message))
         }
     }
 
@@ -228,6 +416,7 @@ pub(crate) mod requests_module {
                 .spawn(|| {
                     crate::eval::interpreter().enter(|vm| {
                         let response = Response {
+                            headers: Headers::default(),
                             status: 200,
                             body: br#"{"answer":42}"#.to_vec(),
                         };
@@ -246,9 +435,18 @@ pub(crate) mod requests_module {
                             b"9007199254740992".to_vec(),
                             b"[".repeat(130),
                         ] {
-                            assert!(Response { status: 200, body }.json(vm).is_err());
+                            assert!(
+                                Response {
+                                    headers: Headers::default(),
+                                    status: 200,
+                                    body
+                                }
+                                .json(vm)
+                                .is_err()
+                            );
                         }
                         let response = Response {
+                            headers: Headers::default(),
                             status: 404,
                             body: vec![255],
                         };
@@ -287,6 +485,7 @@ pub(crate) mod requests_module {
                                 .set_item(
                                     "response",
                                     vm.new_pyobj(Response {
+                                        headers: Headers::default(),
                                         status: 404,
                                         body: b"invalid".to_vec(),
                                     }),
@@ -374,6 +573,7 @@ for name, call in [('RequestException', lambda: r.get('')),
                             ] {
                                 assert!(
                                     Response {
+                                        headers: Headers::default(),
                                         status: 200,
                                         body: body.into_bytes()
                                     }
@@ -397,6 +597,7 @@ for name, call in [('RequestException', lambda: r.get('')),
                             "-0",
                         ] {
                             let value = Response {
+                                headers: Headers::default(),
                                 status: 200,
                                 body: token.as_bytes().to_vec(),
                             }
@@ -424,6 +625,7 @@ for name, call in [('RequestException', lambda: r.get('')),
                     crate::eval::interpreter().enter(|vm| {
                         for (body, expected) in json_object_cases() {
                             let value = Response {
+                                headers: Headers::default(),
                                 status: 200,
                                 body: body.as_bytes().to_vec(),
                             }
@@ -488,6 +690,7 @@ for name, call in [('RequestException', lambda: r.get('')),
                         ] {
                             assert_eq!(
                                 Response {
+                                    headers: Headers::default(),
                                     status: 200,
                                     body: body.as_bytes().to_vec()
                                 }
@@ -534,10 +737,17 @@ for name, call in [('RequestException', lambda: r.get('')),
                 .map_err(|failure| exception(vm, error(vm), failure.code.as_str()))
         })?;
         if response.body.len() > BODY_BYTES {
-            return Err(exception(vm, error(vm), "response exceeds 131072 bytes"));
+            return Err(exception(
+                vm,
+                error(vm),
+                format!(
+                    "response exceeds {BODY_BYTES} bytes; none of it was returned. Ask for a smaller page"
+                ),
+            ));
         }
         Ok(Response {
             status: response.status,
+            headers: response.headers.into(),
             body: response.body,
         })
     }
@@ -547,7 +757,9 @@ for name, call in [('RequestException', lambda: r.get('')),
 // Scan the bounded body once, skipping strings (including escaped quotes/backslashes), so integer
 // lexemes cannot silently become rounded f64 values. Decimal/exponent tokens are left to serde's
 // finite-float decoding. No serde features that reinterpret actual object keys are needed.
-fn validate_json_integer_lexemes(body: &[u8]) -> Result<(), ()> {
+fn check_json_limits(body: &[u8]) -> Result<(), crate::value::ConversionError> {
+    use crate::{limits::MAX_DEPTH, value::ConversionError};
+    let mut depth = 0usize;
     let max = crate::limits::MAX_SAFE_INTEGER.to_string();
     let mut index = 0;
     let mut in_string = false;
@@ -561,6 +773,17 @@ fn validate_json_integer_lexemes(body: &[u8]) -> Result<(), ()> {
             index += 1;
         } else if byte == b'"' {
             in_string = true;
+            index += 1;
+        } else if matches!(byte, b'[' | b'{') {
+            depth += 1;
+            if depth > MAX_DEPTH {
+                return Err(ConversionError::new(format!(
+                    "value exceeds maximum depth of {MAX_DEPTH}"
+                )));
+            }
+            index += 1;
+        } else if matches!(byte, b']' | b'}') {
+            depth = depth.saturating_sub(1);
             index += 1;
         } else if matches!(byte, b'-' | b'0'..=b'9') {
             let start = index;
@@ -576,7 +799,9 @@ fn validate_json_integer_lexemes(body: &[u8]) -> Result<(), ()> {
                 if magnitude.len() > max.len()
                     || (magnitude.len() == max.len() && magnitude > max.as_bytes())
                 {
-                    return Err(());
+                    return Err(ConversionError::new(format!(
+                        "integer must be between -{max} and {max}"
+                    )));
                 }
             }
         } else {

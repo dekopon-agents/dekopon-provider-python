@@ -9,8 +9,11 @@ Imports random, secrets, datetime (UTC; no strptime), statistics, json, re, yaml
 math, collections, itertools, functools, decimal, fractions, csv, io (memory only), base64,
 sys (exit, stdout, stderr only), dekopon_numeric,
 dekopon_requests (GET/HEAD only), and dekopon_subshell.
-Every HTTP call is constrained by the host invocation grant; no credentials,
-redirects, retries, sockets, filesystem, or input().
+Each GET or HEAD uses one granted HTTP call. Bodies over 128 KiB are refused.
+A host refusal or exhausted HTTP budget fails the whole invocation even if caught.
+For r = dekopon_requests.get(url), check r.headers.get(\"Link\") for another page.
+r.raise_for_status() reports unfollowed redirects and errors, including any wait.
+No credentials, automatic redirects or retries, sockets, filesystem, or input().
 dekopon_subshell.run(script, stdin=None|INHERIT) runs a child Dekopon shell
 script under this invocation's grants and returns CompletedRun(returncode,
 stdout, stderr, truncated). stdout is capped at 4 MiB (4,194,304 bytes) and
@@ -21,19 +24,19 @@ of them in turn, and returns their CompletedRun list in the order given, for exa
   import json, dekopon_subshell
   for r in dekopon_subshell.run_all([\"fs cat a.json\", \"fs cat b.json\"]):
       whole = r.returncode == 0 and not r.truncated
-      print(len(json.loads(r.stdout)) if whole else r.stdout[:500])
-Check each returncode and truncated first: a failed script does not raise, and a failed
-command's message arrives in stdout. The scripts share the 4 MiB, and the largest output
+      print(len(json.loads(r.stdout)) if whole else (r.stderr[:500], r.stdout[:500]))
+Check each returncode and truncated first. A failed script does not raise.
+A failed child command's error text is in stderr or stdout, depending on the gateway's release, so show both.
+The scripts share the 4 MiB, and the largest output
 is cut first. Each call a script makes counts against the call budget; when it runs out,
 finished results still come back. If this script's time runs out first, scripts already
 started go on as background jobs.
 There is no open(): read a saved file with run(\"fs cat PATH\").stdout. It needs the
 same fs grant as fs cat in the shell. Print only what you need from it.
 INHERIT hands the child the rest of this invocation's stdin; do not read parent
-stdin afterwards. Non-empty child stdout ends in a newline. Child stderr is usually
-empty. It says when the host dropped output past 8 MiB, and when output was not
-UTF-8 and some bytes were replaced: do not save that text back. A child panic
-returns status 70, and nonzero status is returned, not raised.
+stdin afterwards. Non-empty child stdout ends in a newline. Child stderr says when the host
+dropped output past 8 MiB, and when output was not UTF-8 and some bytes were replaced:
+do not save that text back. A child panic returns status 70, and nonzero status is returned, not raised.
 No input= bytes or OS subprocess is available.
 `random` and `secrets` draw from the broker's OS entropy. No hashlib, hmac or ssl: do cryptography with credentials in a provider, not a script. Anything a script prints reaches the model and the trace.";
 #[cfg(not(feature = "http"))]
@@ -114,7 +117,7 @@ pub struct Python {
 enum PythonCommand {
     /// Persistent SQL (requires python.sqlite-eval)
     #[command(
-        after_help = format!("{OUTPUT_HELP}\nExample: python sql -c 'import sqlite3; print(sqlite3.connect().execute(\"SELECT 42\").fetchone())'\n\nsqlite3 subset: connect() is pathless; execute(sql, tuple) runs one statement; executemany(sql, list of tuples) runs one INSERT/UPDATE/DELETE/REPLACE per tuple, at most 256 tuples, all or nothing; fetchone()/fetchall() return at most 256 rows / 128 KiB per statement; commit(), rollback(), close() manage pending writes. dekopon_requests and dekopon_subshell import when built but calls raise 'http not granted' / 'spawn not granted' under this capability.")
+        after_help = format!("{OUTPUT_HELP}\nExample: python sql -c 'import sqlite3; print(sqlite3.connect().execute(\"SELECT 42\").fetchone())'\n\nsqlite3 subset: connect() is pathless; execute(sql, tuple) runs one statement; executemany(sql, list of tuples) runs one INSERT/UPDATE/DELETE/REPLACE per tuple, at most 256 tuples, all or nothing; fetchone()/fetchall() return at most 256 rows / 128 KiB per statement; commit(), rollback(), close() manage pending writes.\nCatch sqlite3.IntegrityError for constraints, sqlite3.OperationalError for other engine errors and sqlite3.ProgrammingError for a closed connection. All derive from sqlite3.Error (a ValueError). dekopon_requests and dekopon_subshell import when built but calls raise 'http not granted' / 'spawn not granted' under this capability.")
     )]
     Sql {
         /// Run CODE as the SQL-capable Python script
@@ -264,6 +267,10 @@ mod tests {
             panic!("expected safe SQL help")
         };
         for phrase in [
+            "sqlite3.Error",
+            "sqlite3.OperationalError",
+            "sqlite3.ProgrammingError",
+            "sqlite3.IntegrityError",
             "connect()",
             "execute(sql, tuple)",
             "executemany(sql, list of tuples)",
@@ -347,6 +354,10 @@ mod tests {
         }
         #[cfg(feature = "http")]
         for phrase in [
+            "r.headers",
+            "128 KiB",
+            "fails the whole invocation even if caught",
+            "error text is in stderr or stdout",
             "dekopon_subshell.run",
             "INHERIT",
             "status 70",

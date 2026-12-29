@@ -27,8 +27,8 @@ No WASI, OS process or socket import is present. Spawn invokes a Dekopon child
 shell script on the same invocation authority, not an OS process import; it supplies no
 new grants. With `INHERIT`, the child takes the rest of parent stdin (which may be read
 ahead); do not read parent stdin after it returns. Non-empty child stdout ends in a
-newline and is kept up to 4 MiB. Child stderr is usually empty: a command's own error text arrives
-in stdout, and stderr says when the host dropped output past 8 MiB. A child panic returns status
+newline and is kept up to 4 MiB. A failed child command's error text is in `stderr` or `stdout`, depending on the gateway's release, so show both.
+Child stderr also says when the host dropped output past 8 MiB. A child panic returns status
 70. `run_all` starts the shell's background jobs from a child script, as many as there are free job
 slots; with none free the scripts run one after another. The clocks are read through SDK handles only during invocation; metadata never reads a clock. The custom getrandom
 backend holds the random handle only while `python.eval` or `python.sqlite-eval` runs and has no fallback source. The

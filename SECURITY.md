@@ -25,7 +25,11 @@ host; admit the component digest and configure the host limits explicitly.
 
 URLs are capped at 8,192 UTF-8 bytes, response bodies at 131,072 bytes after the host's own
 pre-import byte bound, and JSON uses the existing safe-value limits. Host exception messages are
-reduced to stable error codes; HTTP status and JSON errors use short static diagnostics. Binary
+reduced to stable error codes. Scripts can read all response headers the host returns.
+HTTP errors can show the redirect address, or the first string among the JSON fields
+`message`, `error` and `detail` (300 characters plus a truncation mark), and a wait in seconds
+from `Retry-After` or an exhausted rate limit's reset time. Control characters become spaces.
+JSON errors report status and position or a limit, without quoting the body. Binary
 content stays bytes; text decodes UTF-8 with replacement. Printed text is bounded as described below.
 Data failures may follow successful network requests and do not imply rollback. Resource traps stay host errors.
 
@@ -98,7 +102,7 @@ recursion to 200 and compiles the supplied source only as
 | safe-value nodes (keys included) | 10,000 |
 | safe-value encoding for YAML, HTTP JSON and optional tables | 131,072 bytes |
 | integer range | ±9,007,199,254,740,991 |
-| diagnostic message | 2,048 UTF-8 bytes |
+| diagnostic message | 2,048 UTF-8 bytes, except a redirect address uses available stderr space in full or points to `r.headers["Location"]` |
 
 Safe values are exactly null, bool, finite f64, safe integers, UTF-8 strings, exact list/tuple
 arrays, and exact string-keyed dicts. Cycles, subclasses used as containers, custom conversion
@@ -182,9 +186,8 @@ scoped spawn handle only. `run(script, stdin=None|INHERIT)` accepts no `input=` 
 hands the child the rest of the parent's stdin, which the host may read ahead, so the parent
 must not read stdin afterwards. Child stdout is capped at 4 MiB with a truncation flag and
 child stderr at 65,536 bytes, which also says when child stdout was not UTF-8 and bytes were
-replaced; non-empty child output ends in a newline. Child stderr is usually
-empty: a command's own error text arrives in stdout, and stderr says when the host dropped output
-past 8 MiB. A child panic is returned as status 70. Nonzero status is data, not a Python
+replaced; non-empty child output ends in a newline. A failed child command's error text is in `stderr` or `stdout`, depending on the gateway's release, so show both.
+Child stderr also says when the host dropped output past 8 MiB. A child panic is returned as status 70. Nonzero status is data, not a Python
 exception. Invalid stdin raises `TypeError`; absent/refused spawn or read failure raises `SubshellError`.
 `run_all(scripts)` sends its scripts in child scripts, one at a time, that run each as a background
 job of the shell, so it needs no authority beyond `run`'s. They share the 4 MiB. If the Python
