@@ -249,9 +249,9 @@ pub(crate) mod sqlite_module {
                     run_sql(&connection, &engine, "BEGIN", vm)?;
                 }
                 run_sql(&connection, &engine, "SAVEPOINT executemany", vm)?;
-                let written = batch
-                    .into_iter()
-                    .try_for_each(|values| execute_no_rows(&connection, &engine, sql.as_str(), values));
+                let written = batch.into_iter().try_for_each(|values| {
+                    execute_no_rows(&connection, &engine, sql.as_str(), values)
+                });
                 match written {
                     Ok(()) => run_sql(&connection, &engine, "RELEASE executemany", vm)?,
                     Err(error) => {
@@ -488,7 +488,8 @@ fn run_sql(
     sql: &str,
     vm: &VirtualMachine,
 ) -> PyResult<()> {
-    execute_no_rows(connection, engine, sql, Vec::new()).map_err(|cause| engine_error(vm, cause, ""))
+    execute_no_rows(connection, engine, sql, Vec::new())
+        .map_err(|cause| engine_error(vm, cause, ""))
 }
 
 fn execute_no_rows(

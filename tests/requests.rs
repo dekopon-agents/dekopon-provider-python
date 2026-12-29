@@ -457,7 +457,11 @@ fn status_reasons_and_waits_use_the_invocation_clock() {
     for (status, headers, body, expected) in [
         (
             429,
-            vec![("Retry-After", "60")],
+            vec![
+                ("Retry-After", "60"),
+                ("X-RateLimit-Reset", "1700000012"),
+                ("X-RateLimit-Remaining", "0"),
+            ],
             r#"{"message":"Too many requests."}"#,
             "429: Too many requests. Try again after 60 seconds.".to_owned(),
         ),
@@ -483,6 +487,15 @@ fn status_reasons_and_waits_use_the_invocation_clock() {
             "500; r.text has the body".into(),
         ),
         (
+            429,
+            vec![
+                ("x-ratelimit-reset", "1699999999"),
+                ("x-ratelimit-remaining", "0"),
+            ],
+            "",
+            "429. Try again after 0 seconds; r.text has the body".into(),
+        ),
+        (
             400,
             vec![],
             long.as_str(),
@@ -497,6 +510,11 @@ fn status_reasons_and_waits_use_the_invocation_clock() {
 
 #[test]
 fn redirect_addresses_are_whole_even_when_stderr_is_full() {
+    let (_, stderr) = native_response(302, &[], "", "r.raise_for_status()");
+    assert_eq!(
+        stderr,
+        "HTTPError: HTTP status 302: the redirect was not followed; no Location header was supplied\n"
+    );
     for status in [301, 303, 307, 308] {
         let (_, stderr) = native_response(
             status,
@@ -516,8 +534,16 @@ fn redirect_addresses_are_whole_even_when_stderr_is_full() {
     let exact = "x".repeat(65536 - prefix.len() - suffix.len());
     let (_, stderr) = native_response(302, &[("Location", &exact)], "", "r.raise_for_status()");
     assert_eq!(stderr, format!("{prefix}{exact}{suffix}"));
-    let (_, stderr) = native_response(302, &[("Location", &exact)], "", "print('x' * 4194304)\nr.raise_for_status()");
-    assert_eq!(stderr, "[stdout truncated at 4194304 bytes; print the rest from another python call]\nHTTPError: HTTP status 302: the redirect was not followed; see r.headers[\"Location\"]\n");
+    let (_, stderr) = native_response(
+        302,
+        &[("Location", &exact)],
+        "",
+        "print('x' * 4194304)\nr.raise_for_status()",
+    );
+    assert_eq!(
+        stderr,
+        "[stdout truncated at 4194304 bytes; print the rest from another python call]\nHTTPError: HTTP status 302: the redirect was not followed; see r.headers[\"Location\"]\n"
+    );
 
     let location = format!("/{}", "x".repeat(65536));
     let (stdout, stderr) = native_response(

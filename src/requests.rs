@@ -136,12 +136,17 @@ pub(crate) mod requests_module {
         immutable_exception_type(&HTTP_ERROR, vm, "dekopon_requests", "HTTPError", error(vm)?)
     }
 
+    const REDIRECTS: [u16; 5] = [301, 302, 303, 307, 308];
+    const REDIRECT_END: &str = " was not followed; get that address yourself";
+
+    // Only the native HTTPError with a complete, single-line redirect gets extra room.
     pub(crate) fn is_redirect_error(error: &PyBaseExceptionRef, message: &str) -> bool {
-        message.strip_prefix("HTTP status 30").is_some_and(|rest| {
-            rest.get(1..).is_some_and(|suffix| suffix.starts_with(": the redirect to "))
-        })
-            && !message.contains(['\n', '\r'])
-            && HTTP_ERROR.with(|cell| cell.get().is_some_and(|class| error.class().is(class)))
+        HTTP_ERROR.with(|cell| cell.get().is_some_and(|class| error.class().is(class)))
+            && message.ends_with(REDIRECT_END)
+            && REDIRECTS.iter().any(|status| {
+                message.starts_with(&format!("HTTP status {status}: the redirect to "))
+            })
+            && !message.contains(line_break_or_control)
     }
 
     fn json_error(vm: &VirtualMachine) -> PyResult<PyTypeRef> {
@@ -233,11 +238,12 @@ pub(crate) mod requests_module {
         }
     }
 
+    fn line_break_or_control(c: char) -> bool {
+        c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
+    }
+
     fn single_line(value: &str) -> String {
-        value.replace(
-            |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'),
-            " ",
-        )
+        value.replace(line_break_or_control, " ")
     }
 
     fn reason(body: &[u8]) -> Option<String> {
@@ -302,12 +308,12 @@ pub(crate) mod requests_module {
         }
 
         #[pygetset]
-        const fn ok(&self) -> bool {
+        fn ok(&self) -> bool {
             self.status < 400 && !self.redirect()
         }
 
-        const fn redirect(&self) -> bool {
-            matches!(self.status, 301 | 302 | 303 | 307 | 308)
+        fn redirect(&self) -> bool {
+            REDIRECTS.contains(&self.status)
         }
 
         #[pygetset]
@@ -362,7 +368,7 @@ pub(crate) mod requests_module {
                     .filter(|s| !s.trim().is_empty())
                 {
                     message.push_str(&format!(
-                        ": the redirect to {} was not followed; get that address yourself",
+                        ": the redirect to {}{REDIRECT_END}",
                         single_line(location)
                     ));
                 } else {

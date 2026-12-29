@@ -177,7 +177,8 @@ measurements in `docs/deployment-profile.md`.
 Malformed capability input and unknown capabilities are stable SDK `ProviderError` failures.
 Syntax errors and uncaught Python exceptions, including YAML errors and catchable
 `MemoryError`, exit 1 after any captured stdout. After what the script wrote to `sys.stderr`,
-stderr gets one bounded line of the form `TypeName: message`. `SystemExit` sets the status as in
+stderr gets one bounded line of the form `TypeName: message`, or just the type if the first
+argument is absent or unsafe to display. `SystemExit` sets the status as in
 CPython. The provider omits tracebacks and locals. Host fuel, deadline and
 output failures and unforeseen memory failures remain host errors.
 Failures can follow completed HTTP requests and do not imply rollback.

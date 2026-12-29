@@ -24,7 +24,7 @@ of them in turn, and returns their CompletedRun list in the order given, for exa
   import json, dekopon_subshell
   for r in dekopon_subshell.run_all([\"fs cat a.json\", \"fs cat b.json\"]):
       whole = r.returncode == 0 and not r.truncated
-      print(len(json.loads(r.stdout)) if whole else (r.stderr[:500], r.stdout[:500]))
+      print(len(json.loads(r.stdout)) if whole else r.stderr[:500] + r.stdout[:500])
 Check each returncode and truncated first. A failed script does not raise.
 A failed child command's error text is in stderr or stdout, depending on the gateway's release, so show both.
 The scripts share the 4 MiB, and the largest output

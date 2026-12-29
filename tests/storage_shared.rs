@@ -285,7 +285,7 @@ async fn invoke(
             error @ dekopon_broker_host::BrokerHostError::StorageCallRejected { .. } => {
                 (1, error.to_string())
             }
-            error => return Err(format!("invoke: {error:?}, stdout: {:?}", String::from_utf8_lossy(&bytes)).into()),
+            error => return Err(format!("invoke: {error}").into()),
         },
     };
     Ok(Output {
@@ -966,8 +966,16 @@ for cls in (sqlite3.IntegrityError, sqlite3.Error, ValueError):
         print(type(e).__name__, e)
     else:
         raise AssertionError("duplicate was accepted")
+try:
+    c.execute("SELECT FROM")
+except sqlite3.OperationalError as e:
+    assert "syntax" in str(e).lower() or "parse" in str(e).lower(), str(e)
+else:
+    raise AssertionError("invalid SQL was accepted")
 for sql, params in [
     ("SELECT 1; SELECT 2", ()),
+    ("SELECT 1" + " " * 4089, ()),
+    ("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<257) SELECT i FROM n", ()),
     ("SELECT " + ",".join(["1"] * 33), ()),
     ("SELECT zeroblob(131073)", ()),
     ("SELECT ?", ("é" * 2049,)),
@@ -1003,6 +1011,8 @@ c.execute("SELECT absent FROM keys")
             "{}{}",
             "IntegrityError UNIQUE constraint failed: keys.k\n".repeat(3),
             "ValueError one statement only
+ValueError SQL statement exceeds 4096 bytes (got 4097)
+ValueError SQL result exceeds 256 rows (got 257)
 ValueError SQL result exceeds 32 columns (got 33)
 ValueError SQL result exceeds 131072 bytes (got 131073)
 ValueError SQL text parameter exceeds 4096 bytes (got 4098)
@@ -1021,7 +1031,7 @@ async fn checkpoint_refusal_preserves_output_and_warns_against_repeating_commits
     let host = StorageHost::open(
         root.path().canonicalize()?.join("storage"),
         StorageLimits {
-            max_file_bytes: 512 * 1024,
+            max_file_bytes: 400 * 1024,
             ..StorageLimits::default()
         },
     )?;
@@ -1031,8 +1041,6 @@ async fn checkpoint_refusal_preserves_output_and_warns_against_repeating_commits
         Some(host.clone()),
     )
     .await?;
-    for (n, rows) in [(0, 1), (1, 17), (7, 32)] {
-    let namespace = Some(format!("test-{n}").parse::<ProviderId>()?);
     let run = |script: &str| {
         invoke(
             &registry,
@@ -1040,25 +1048,51 @@ async fn checkpoint_refusal_preserves_output_and_warns_against_repeating_commits
             "python",
             "python.sqlite-eval",
             json!({"script": format!("import sqlite3\nc = sqlite3.connect()\n{script}")}),
-            namespace.clone(),
+            None,
         )
     };
-    let created = run("c.execute('CREATE TABLE data (v BLOB)')").await?;
-    assert_eq!(created.status, 0, "{created:?}");
-    let setup = "c.executemany('INSERT INTO data VALUES (?)', [(b'x' * 3800,)] * 48)\nc.commit()";
-    for _ in 0..2 {
+    // Fill six 64 KiB pages. The padding separates the next new page from
+    // the modified ones so the refused write is a single-page checkpoint I/O.
+    for setup in [
+        "c.execute('CREATE TABLE data (v BLOB)')\n\
+         c.execute('CREATE TABLE pad (v BLOB)')",
+        "c.executemany('INSERT INTO pad VALUES (?)', [(b'x' * 3800,)] * 48)\nc.commit()",
+    ] {
         let written = run(setup).await?;
-        if written.status!=0 {eprintln!("setup {} {:?}",String::from_utf8_lossy(&written.stdout),written.stderr); break;}
+        assert_eq!(written.status, 0, "{written:?}");
+        assert!(written.stdout.is_empty());
     }
-    for i in 0..16 {
-        let mut h=host.begin(grant_in_namespace(&host,format!("size-{n}-{i}").parse()?,"python.sqlite-eval".parse()?,"python".parse()?,namespace.clone())?)?;
-        let size=h.vfs_stat("main.db")?;
-        h.abort();
-        let checkpoint=if n==7 { "\ntry: print(c.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchall())\nexcept Exception as e: print(e)" } else { "" };
-        let output = run(&format!("print('before')\nc.executemany('INSERT INTO data VALUES (?)', [(b'x' * 3800,)] * {rows})\nc.commit()\nprint('committed', end=''){checkpoint}")).await?;
-        eprintln!("rows {rows} size {size:?} status {} {:?} {}",output.status, output.stderr, String::from_utf8_lossy(&output.stdout));
-        if output.status!=0 {break;}
-    }
-    }
+    let output = run("print('before')\n\
+         c.execute('INSERT INTO data VALUES (zeroblob(66000)), (zeroblob(32))')\n\
+         c.commit()\nprint('committed', end='')")
+    .await?;
+    assert_eq!(output.status, 1, "{output:?}");
+    assert!(
+        output.stderr.contains("rejected storage call quota"),
+        "{output:?}"
+    );
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "before\ncommitted\n[python sql: the script ran, and every commit() that returned is saved. Sending those writes again would do them twice.]\n"
+    );
+    // Give the checkpoint room on reopen and verify the saved rows without retrying.
+    drop(registry);
+    drop(host);
+    let host = StorageHost::open(
+        root.path().canonicalize()?.join("storage"),
+        StorageLimits::default(),
+    )?;
+    let registry = BrokerProviderRegistry::load_with_storage(
+        [component()?],
+        BrokerHostLimits::default(),
+        Some(host.clone()),
+    )
+    .await?;
+    let count = call_in_namespace(
+        &registry, &host, "python", "python.sqlite-eval",
+        json!({"script": "import sqlite3\nprint(sqlite3.connect().execute('SELECT count(*) FROM data').fetchone()[0])"}),
+        None,
+    ).await?;
+    assert_eq!(count, 2);
     Ok(())
 }

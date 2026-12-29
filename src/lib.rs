@@ -174,13 +174,28 @@ impl Capability for SqliteEval {
     }
 }
 
-fn database_error(stage: &str, detail: &str, evaluation: Option<eval::Evaluation>, out: &mut impl Write) -> PythonError {
+fn database_error(
+    stage: &str,
+    detail: &str,
+    evaluation: Option<eval::Evaluation>,
+    out: &mut impl Write,
+) -> PythonError {
     let mut message = format!("sqlite {stage} failed: {detail}");
     // A storage refusal replaces stderr. Only stdout can tell the caller not to retry.
-    if matches!(stage, "checkpoint" | "rollback") && let Some(evaluation) = evaluation {
+    if matches!(stage, "checkpoint" | "rollback")
+        && let Some(evaluation) = evaluation
+    {
         let text = evaluation.streams.stdout.text;
-        let newline = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
-        if let Err(cause) = out.write_all(text.as_bytes()).and_then(|()| writeln!(out, "{newline}[python sql: the script ran, and every commit() that returned is saved. Sending those writes again would do them twice.]")) {
+        let newline = if text.is_empty() || text.ends_with('\n') {
+            ""
+        } else {
+            "\n"
+        };
+        const SAVED: &str = "[python sql: the script ran, and every commit() that returned is saved. Sending those writes again would do them twice.]";
+        if let Err(cause) = out
+            .write_all(text.as_bytes())
+            .and_then(|()| writeln!(out, "{newline}{SAVED}"))
+        {
             message.push_str(&format!("; writing output failed: {cause}"));
         }
     }
@@ -346,10 +361,17 @@ mod sql_input_tests {
     fn only_database_cleanup_warns_about_saved_writes() {
         for stage in ["checkpoint", "rollback", "open"] {
             let mut out = Vec::new();
-            let evaluation = super::eval::Evaluation { streams: Default::default(), completion: Ok(super::eval::Completion::Done) };
+            let evaluation = super::eval::Evaluation {
+                streams: Default::default(),
+                completion: Ok(super::eval::Completion::Done),
+            };
             let error = super::database_error(stage, "reason", Some(evaluation), &mut out);
             assert_eq!(error.to_string(), format!("sqlite {stage} failed: reason"));
-            let expected = if stage == "open" { "" } else { "[python sql: the script ran, and every commit() that returned is saved. Sending those writes again would do them twice.]\n" };
+            let expected = if stage == "open" {
+                ""
+            } else {
+                "[python sql: the script ran, and every commit() that returned is saved. Sending those writes again would do them twice.]\n"
+            };
             assert_eq!(out, expected.as_bytes());
         }
     }

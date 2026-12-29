@@ -186,11 +186,14 @@ Engine constraints raise `sqlite3.IntegrityError` and other engine failures rais
 `sqlite3.OperationalError`. A closed connection raises `sqlite3.ProgrammingError`. All three
 derive from `sqlite3.Error`, a `ValueError`. Provider limits raise `ValueError` directly.
 The adapter checkpoints committed WAL frames on every invocation. If final rollback or
-checkpoint fails, stdout ends with this warning after the script's output.
+checkpoint returns an error, stdout ends with this warning after the script's output.
 
 ```text
 [python sql: the script ran, and every commit() that returned is saved. Sending those writes again would do them twice.]
 ```
+
+A refused multi-page write can stall inside the adapter until the broker stops it.
+In that case stdout can be empty even after a successful commit. Check the rows before retrying.
 
 Grant `storage` to
 `python.sqlite-eval` with `scope: agent` and `namespace: turso` to share data with
@@ -313,7 +316,7 @@ the order given. It takes as long as the slowest, not all of them in turn:
 import json, dekopon_subshell as s
 for r in s.run_all(["fs cat a.json", "fs cat b.json"]):
     whole = r.returncode == 0 and not r.truncated
-    print(len(json.loads(r.stdout)) if whole else (r.stderr[:500], r.stdout[:500]))
+    print(len(json.loads(r.stdout)) if whole else r.stderr[:500] + r.stdout[:500])
 ```
 
 It sends one child script that starts a background job of the shell for each script while job slots

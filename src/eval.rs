@@ -197,7 +197,9 @@ fn python_error(exception: PyBaseExceptionRef, vm: &VirtualMachine) -> PythonErr
             .and_then(|s| s.to_str())
     {
         #[cfg(feature = "http")]
-        if crate::requests::requests_module::is_redirect_error(&exception, message) {
+        if message.len() + name.len() + 2 > DIAGNOSTIC_BYTES
+            && crate::requests::requests_module::is_redirect_error(&exception, message)
+        {
             return PythonError::new(Code::new("script-failed"), format!("{name}: {message}"));
         }
         return diagnostic(&name, message);
