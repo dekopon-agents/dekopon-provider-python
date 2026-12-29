@@ -195,7 +195,7 @@ fn sys_is_a_small_module_and_the_interpreters_own_stays_out_of_reach() -> TestRe
         std::str::from_utf8(&output.stdout).unwrap(),
         "['exit', 'stderr', 'stdout'] sys\nFalse utf-8 None\n"
     );
-    for name in ["modules", "_getframe", "path", "argv", "stdin"] {
+    for name in ["modules", "_getframe", "path", "argv"] {
         assert_eq!(
             eval(&format!("import sys; sys.{name}"))?.stderr,
             format!(

@@ -111,9 +111,16 @@ pub(crate) mod sys_module {
 
     #[pyfunction]
     fn __getattr__(name: PyStrRef, vm: &VirtualMachine) -> PyResult {
+        let name = name.to_string_lossy();
+        let hint = match name.as_ref() {
+            #[cfg(feature = "http")]
+            "stdin" if crate::subshell::can_spawn() => {
+                ". dekopon_subshell.run('cat', stdin=dekopon_subshell.INHERIT).stdout reads what was piped in"
+            }
+            _ => "",
+        };
         Err(vm.new_attribute_error(format!(
-            "module 'sys' has no attribute '{}' here, only exit, stdout and stderr",
-            name.to_string_lossy()
+            "module 'sys' has no attribute '{name}' here, only exit, stdout and stderr{hint}"
         )))
     }
 
