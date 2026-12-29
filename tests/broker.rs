@@ -2,7 +2,8 @@
 mod common;
 use common::{TestResult, component};
 use dekopon_broker_host::{BrokerHostError, StorageRejection};
-use dekopon_provider_sdk::{CommandRunOutcome, provider};
+use dekopon_core::StorageInterface;
+use dekopon_provider_sdk::{CapabilityNeed, CommandRunOutcome, provider};
 use dekopon_provider_sdk_testkit::HarnessError;
 use dekopon_provider_sdk_testkit::{Harness, Native, conformance};
 use dekopon_python_provider::PythonProvider;
@@ -391,13 +392,16 @@ fn manifest_and_component_conform_to_typed_stdio() -> Result<(), Box<dyn std::er
     assert_eq!(manifest.id.as_str(), "python");
     assert_eq!(manifest.command_words, ["python"]);
     assert_eq!(manifest.capabilities.len(), 2);
-    let read = &manifest.capabilities[0];
-    let write = &manifest.capabilities[1];
-    assert_eq!(read.id.as_str(), "python.eval");
-    assert_eq!(write.id.as_str(), "python.sqlite-eval");
-    assert_eq!(read.effect, dekopon_provider_sdk::EffectKind::ReadOnly);
-    assert_eq!(write.effect, dekopon_provider_sdk::EffectKind::LocalWrite);
-    assert_eq!(write.input_schema["additionalProperties"], false);
+    let eval = &manifest.capabilities[0];
+    let sql = &manifest.capabilities[1];
+    assert_eq!(eval.id.as_str(), "python.eval");
+    assert!(eval.needs.is_empty(), "{:?}", eval.needs);
+    assert_eq!(sql.id.as_str(), "python.sqlite-eval");
+    assert_eq!(
+        sql.needs,
+        [CapabilityNeed::Storage(StorageInterface::DurableFiles)]
+    );
+    assert_eq!(sql.input_schema["additionalProperties"], false);
     Ok(())
 }
 

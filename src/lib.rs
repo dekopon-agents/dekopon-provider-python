@@ -20,10 +20,9 @@ mod value;
 mod yaml;
 
 use dekopon_provider_sdk::provider::{
-    self, Capability, Clock, Code, DurableFiles, Failure, Http, Monotonic, Proposal, Provider,
-    Random, Spawn, Stdout, Storage, Usage,
+    self, Capability, Clock, Code, DurableFiles, Failure, Http, Monotonic, Optional, Proposal,
+    Provider, Random, Spawn, Stdout, Storage, Usage,
 };
-use dekopon_provider_sdk::{EffectKind, RiskLevel};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -93,15 +92,13 @@ impl Capability for Eval {
     type Provider = PythonProvider;
     const NAME: &'static str = "eval";
     const DESCRIPTION: &'static str = commands::CAPABILITY_DESCRIPTION;
-    const EFFECT: EffectKind = EffectKind::ReadOnly;
-    const RISK: RiskLevel = RiskLevel::High;
     type Input = EvalInput;
-    type Needs = (Http, Clock, Monotonic, Random, Spawn);
+    type Needs = (Optional<Http>, Clock, Monotonic, Random, Spawn);
     type Error = PythonError;
 
     fn run(
         input: Self::Input,
-        (http, clock, monotonic, random, spawn): Self::Needs,
+        (Optional(http), clock, monotonic, random, spawn): Self::Needs,
         out: &mut Stdout,
     ) -> Result<(), Self::Error> {
         let pipe = if input.stdin_script {
@@ -132,8 +129,6 @@ impl Capability for SqliteEval {
     type Provider = PythonProvider;
     const NAME: &'static str = "sqlite-eval";
     const DESCRIPTION: &'static str = commands::SQL_DESCRIPTION;
-    const EFFECT: EffectKind = EffectKind::LocalWrite;
-    const RISK: RiskLevel = RiskLevel::High;
     type Input = EvalInput;
     type Needs = (Storage<DurableFiles>, Clock, Monotonic, Random);
     type Error = PythonError;
