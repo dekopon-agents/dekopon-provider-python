@@ -1,4 +1,3 @@
-//! Long lists fit the default limits, and a script that runs out of memory gets a `MemoryError`.
 mod common;
 use common::{TestResult, component};
 use dekopon_provider_sdk_testkit::{BrokerHostLimits, ChildScript, ComponentOutput, Harness};
@@ -6,7 +5,7 @@ use dekopon_python_provider::PythonProvider;
 use serde_json::{Value, json};
 use std::sync::{Mutex, PoisonError};
 
-/// Invocations in one process share the host's aggregate memory budget, which these scripts fill.
+// Invocations in one process share the host's aggregate memory budget, which these scripts fill.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 fn eval_with(
@@ -107,13 +106,11 @@ fn five_4_mib_child_answers_can_be_read_in_a_row() -> TestResult<()> {
             parse,
             "4194300 False\n",
         ),
-        // The limit falls inside a character.
         (
             "é€".repeat(1024 * 1024).into_bytes(),
             measure,
             "4194302 True\n",
         ),
-        // Nothing here is UTF-8, so each byte becomes three.
         (vec![0xff; BYTES], measure, "4194303 True\n"),
     ] {
         let child = ChildScript {
@@ -130,7 +127,6 @@ fn five_4_mib_child_answers_can_be_read_in_a_row() -> TestResult<()> {
 
 #[test]
 fn holding_too_many_4_mib_child_answers_is_a_memory_error() -> TestResult<()> {
-    // Ten fit beside the interpreter. The testkit wants every child it is given to be run.
     const ANSWERS: usize = 11;
     for held in ["s.run('fs cat big')", "s.run('fs cat big').stdout"] {
         let child = ChildScript {
@@ -157,7 +153,6 @@ fn holding_too_many_4_mib_child_answers_is_a_memory_error() -> TestResult<()> {
 #[test]
 fn printing_4_mib_beside_a_scripts_data_fits_or_is_a_memory_error() -> TestResult<()> {
     const LIMIT: usize = 4 * 1024 * 1024;
-    // One piece, and many small ones that make the captured text grow.
     for print in [
         "print(line * 65536, end='')",
         "for _ in range(65536): print(line, end='')",
@@ -169,7 +164,6 @@ fn printing_4_mib_beside_a_scripts_data_fits_or_is_a_memory_error() -> TestResul
         assert_eq!(body.status, 0, "{print}: {}", body.stderr);
         assert!(body.stdout == vec![b'y'; LIMIT], "{print}");
     }
-    // Every script here has filled the memory before it prints, by a different amount.
     for left in [0, 1, 2, 4, 6, 8] {
         let body = failure(&format!(
             "print('before')\nline = 'y' * 1000000\nheld = []\ntry:\n    while True: held.append(bytearray(100000))\nexcept MemoryError:\n    pass\ndel held[:{left} * 10]\nwhile True:\n    print(line)\n    held.append(bytearray(100000))"
@@ -186,7 +180,6 @@ fn printing_4_mib_beside_a_scripts_data_fits_or_is_a_memory_error() -> TestResul
 #[test]
 fn running_out_of_memory_is_a_readable_python_error() -> TestResult<()> {
     for script in [
-        // One request larger than the memory.
         "bytearray(100000000)",
         "'x' * 100000000",
         "[0] * 100000000",
@@ -194,7 +187,6 @@ fn running_out_of_memory_is_a_readable_python_error() -> TestResult<()> {
         "1 << 1000000000",
         "10 ** 1000000000",
         "import io\ns = io.StringIO()\ns.seek(100000000)\ns.write('x')",
-        // Growth, one bytecode or one native step at a time.
         "a = []\nwhile True: a.append(bytearray(500))",
         "[bytearray(500) for i in range(10000000)]",
         "list(range(100000000))",
@@ -217,7 +209,6 @@ fn running_out_of_memory_is_a_readable_python_error() -> TestResult<()> {
         "b','.join([b'x' * 1000000] * 100)",
         "import io\ns = io.BytesIO()\nwhile True: s.write(b'x' * 100000)",
         "import json\njson.loads('[' + ','.join(['{\"a\":[1,2,3]}'] * 200000) + ']')",
-        // One native copy of something large.
         "a = [0] * 6000000\na.copy()",
         "a = [0] * 6000000\na[:]",
         "a = [0] * 6000000\na[::-1]",
@@ -238,7 +229,6 @@ fn running_out_of_memory_is_a_readable_python_error() -> TestResult<()> {
         "a = bytearray()\na.resize(100000000)",
         "a = bytearray(24000000)\na.copy()",
         "a = bytearray(24000000)\nbytes(a)",
-        // One native call that makes many small objects.
         "('ab ' * 1000000).split()",
         "('ab,' * 1000000).split(',')",
         "('ab,' * 1000000).rsplit(',')",
@@ -303,7 +293,6 @@ fn large_globals_are_not_converted_but_yaml_still_bounds_values() -> TestResult<
 
 #[test]
 fn large_values_that_fit_can_be_changed_in_place_and_sliced() -> TestResult<()> {
-    // None of these may be refused for memory it does not need.
     let body = eval(
         "a = [0] * 4000000\na[:] = a\na[0:2] = [1, 2]\nb = 'x' * 10000000\nimport json; print(json.dumps([len(a), a[:3], len(b[1:]), len(a[::2])]))",
     )?;
@@ -392,7 +381,7 @@ fn list_repetition_and_concatenation_keep_their_elements() -> TestResult<()> {
 #[test]
 fn a_small_script_claims_no_memory_it_does_not_use() -> TestResult<()> {
     // The interpreter's own memory leaves less than the 4 MiB reserve under this limit, as a busy
-    // host's shared budget can. The loop hands out enough for several checks.
+    // host's shared budget can.
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let output = Harness::<PythonProvider>::get(component()?)
         .host_limits(BrokerHostLimits {

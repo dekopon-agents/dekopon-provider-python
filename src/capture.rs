@@ -1,4 +1,3 @@
-//! What a script writes to its standard streams, and the small `sys` it writes and exits through.
 use std::{cell::RefCell, collections::TryReserveError};
 
 use rustpython_vm::{
@@ -14,7 +13,6 @@ pub(crate) enum Stream {
     Stderr,
 }
 
-/// One stream's text up to its limit, and whether there was more.
 #[derive(Debug, Default)]
 pub(crate) struct Captured {
     pub(crate) text: String,
@@ -29,7 +27,8 @@ impl Captured {
         let kept = &value[..value.floor_char_boundary(limit - self.text.len())];
         let needed = self.text.len() + kept.len();
         if needed > self.text.capacity() {
-            // Doubles as `push_str` would, but never past the limit, and a full memory is an error.
+            // Grow as `push_str` would, but fail with an error instead of aborting when memory is
+            // full.
             let capacity = needed.max(self.text.capacity() * 2).min(limit);
             self.text.try_reserve_exact(capacity - self.text.len())?;
         }
@@ -53,7 +52,6 @@ pub(crate) fn nothing_printed() -> bool {
     CAPTURE.with(|capture| capture.borrow().stdout.text.is_empty())
 }
 
-/// Hand over what was captured and start again with nothing.
 pub(crate) fn take() -> Streams {
     CAPTURE.with(RefCell::take)
 }
@@ -72,8 +70,8 @@ fn out_of_memory(vm: &VirtualMachine) -> PyBaseExceptionRef {
     vm.new_memory_error("the script ran out of memory")
 }
 
-/// The line `sys.exit(text)` leaves. It is kept apart from what the script wrote to standard
-/// error, so that text cannot push it out.
+// Kept apart from what the script wrote to standard error, so that the script's text cannot push it
+// out.
 pub(crate) fn exit_message(text: &PyStr, vm: &VirtualMachine) -> PyResult<Captured> {
     let mut message = Captured::default();
     for part in [text.to_string_lossy().as_ref(), "\n"] {
@@ -84,7 +82,6 @@ pub(crate) fn exit_message(text: &PyStr, vm: &VirtualMachine) -> PyResult<Captur
     Ok(message)
 }
 
-/// What a script gets from `import sys`. `policy::install` puts it under that name.
 #[rustpython_vm::pymodule(name = "_dekopon_sys")]
 pub(crate) mod sys_module {
     use super::*;
@@ -103,7 +100,7 @@ pub(crate) mod sys_module {
         module.set_attr("stderr", TextStream(Stream::Stderr).into_ref(&vm.ctx), vm)
     }
 
-    // Calls the interpreter's function instead of handing out an object of its `sys`.
+    // Call the interpreter's function; never hand out an object of its `sys`.
     #[pyfunction]
     fn exit(args: FuncArgs, vm: &VirtualMachine) -> PyResult {
         vm.sys_module.get_attr("exit", vm)?.call(args, vm)

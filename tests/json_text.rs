@@ -1,5 +1,5 @@
-//! `json` in the built component refuses what isn't JSON with an error a script can catch, and
-//! writes only JSON. The expected values are CPython 3.15's.
+// `json` in the built component refuses what isn't JSON with an error a script can catch, and
+// writes only JSON. The expected values are CPython 3.15's.
 mod common;
 use common::{TestResult, component};
 use dekopon_provider_sdk_testkit::Harness;

@@ -1,4 +1,3 @@
-//! Real-component, authorized invocation and pure CLI proposal witnesses.
 mod common;
 use common::{TestResult, component};
 use dekopon_broker_host::{BrokerHostError, StorageRejection};
@@ -91,8 +90,6 @@ fn exceptions_preserve_stdout_and_exit_one() -> TestResult<()> {
 
 #[test]
 fn a_script_ends_with_the_status_and_streams_cpython_gives() -> TestResult<()> {
-    // Each row is what `python3 -c` does, except that the SDK ends standard error with a newline
-    // whenever the status is not 0.
     for (script, status, stdout, stderr) in [
         ("import sys; print(1); sys.exit()", 0, "1\n", ""),
         ("import sys; sys.exit(0)", 0, "", ""),
@@ -241,7 +238,6 @@ fn printed_text_is_whole_up_to_4_mib_and_a_cut_is_an_error_on_stderr() -> TestRe
             1,
             finished.to_owned(),
         ),
-        // The limit falls inside a character.
         (
             "print('é€' * 1048576)",
             LIMIT - 2,
@@ -295,7 +291,6 @@ fn a_full_stderr_still_says_why_the_script_failed() -> TestResult<()> {
             1,
             "no rows\n[stdout truncated at 4194304 bytes; print the rest from another python call]\n",
         ),
-        // The message fills what the host keeps, or is one byte too long for it.
         (
             "import sys; sys.stderr.write('x' * 65529); sys.exit('no rows')".to_owned(),
             1,
@@ -313,7 +308,6 @@ fn a_full_stderr_still_says_why_the_script_failed() -> TestResult<()> {
             1,
             "ValueError: bad\n",
         ),
-        // One byte more than the host keeps, once the SDK has ended the line.
         (
             "import sys; sys.stderr.write('x' * 65536); sys.exit(1)".to_owned(),
             1,
@@ -348,17 +342,14 @@ fn an_exit_message_shares_stderr_with_what_the_script_wrote() {
         assert_eq!(output.status, 1);
         output.stderr
     };
-    // Everything fits, to the last byte.
     for (written, message) in [(65_528, 7), (3, 65_532), (0, 65_535)] {
         assert_eq!(
             run(written, message),
             format!("{}{}\n", "x".repeat(written), "y".repeat(message))
         );
     }
-    // A long message is cut, and what came before it stays.
     let kept = LIMIT - 3 - CUT.len() - 1;
     assert_eq!(run(3, 70_000), format!("xxx{}\n{CUT}", "y".repeat(kept)));
-    // Both are too long: the message still has the room of an error line.
     let both = run(70_000, 70_000);
     assert_eq!(both.len(), LIMIT);
     let (written, message) = both.split_once(CUT).unwrap();
@@ -424,7 +415,6 @@ fn broker_component_and_native_keep_sandbox_and_script_streams() {
             assert_eq!(real.stdout, local.stdout);
             assert_eq!(real.stdout, b"hello\n42\n");
 
-            // -c is an inline proposal: piped stdin is program data, not replacement source.
             let CommandRunOutcome::Proposed {
                 input: code,
                 capability,
@@ -480,8 +470,6 @@ fn sql_grant_cannot_expand_old_eval_and_ungranted_storage_fails_closed() -> Test
         old.stderr,
         "ImportError: import of 'sqlite3' is not permitted\n"
     );
-    // The published testkit supplies no durable-files grant. A real component
-    // must be rejected by its host rather than silently executing the script.
     assert!(matches!(
         Harness::<PythonProvider>::get(&path)
             .call("python.sqlite-eval", json!({"script":"import sqlite3"})),
@@ -499,8 +487,6 @@ fn sql_grant_cannot_expand_old_eval_and_ungranted_storage_fails_closed() -> Test
             .expect("schema refusal precedes the unavailable storage call");
         assert_eq!(rejected.status, 2);
     }
-    // The published native testkit cannot install a storage handle, but it can
-    // check that input schema refusal is dispatched before acquiring Needs.
     let native = Native::<PythonProvider>::new();
     let rejected = native.call("python.sqlite-eval", &json!({"script":null}).to_string());
     assert_eq!(rejected.status, 2);

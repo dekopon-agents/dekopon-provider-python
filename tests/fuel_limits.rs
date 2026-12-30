@@ -1,4 +1,3 @@
-//! Bound startup and check host fuel exhaustion with the same compiled registry.
 mod common;
 use common::{TestResult, component};
 use dekopon_provider_sdk_testkit::{BrokerHostLimits, Harness};

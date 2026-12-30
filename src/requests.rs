@@ -1,4 +1,3 @@
-//! Native buffered HTTP facade. Only the broker import supplies transport or authority.
 use rustpython_vm::{
     AsObject, PyPayload, PyResult, VirtualMachine,
     builtins::{PyTypeRef, PyUtf8StrRef},
@@ -13,7 +12,6 @@ use serde_json::{Map, Number, Value};
 use std::{cell::RefCell, fmt};
 
 thread_local! {
-    // Only an authorized invocation installs its sealed HTTP handle; never an ambient host call.
     static INVOCATION_HTTP: RefCell<Option<Http>> = const { RefCell::new(None) };
 }
 
@@ -92,7 +90,8 @@ impl<'de> Deserialize<'de> for ResponseJson {
                 Ok(ResponseJson(Value::Object(object)))
             }
         }
-        // The SDK enables raw_value, but response JSON object keys are always literal.
+        // The SDK turns on serde_json's `raw_value`, which would read some object keys as its own
+        // markers.
         deserializer.deserialize_any(PlainJson)
     }
 }
@@ -139,7 +138,6 @@ pub(crate) mod requests_module {
     const REDIRECTS: [u16; 5] = [301, 302, 303, 307, 308];
     const REDIRECT_END: &str = " was not followed; get that address yourself";
 
-    // Only the native HTTPError with a complete, single-line redirect gets extra room.
     pub(crate) fn is_redirect_error(error: &PyBaseExceptionRef, message: &str) -> bool {
         HTTP_ERROR.with(|cell| cell.get().is_some_and(|class| error.class().is(class)))
             && message.ends_with(REDIRECT_END)
@@ -245,8 +243,8 @@ pub(crate) mod requests_module {
         c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
     }
 
-    // Inspect each full Location before joining repeated fields or budgeting stderr.
-    // Only the authority can contain a login. Leave @ in paths, queries and fragments alone.
+    // Hide a login in each Location before joining them. Only the authority can hold one, so leave
+    // an `@` elsewhere alone.
     fn safe_location(value: &str) -> String {
         let address = value.trim_start_matches(|c: char| c.is_whitespace() || c.is_control());
         let redacted;
@@ -739,7 +737,7 @@ for name, call in [('RequestException', lambda: r.get('')),
         if url.len() > URL_BYTES {
             return Err(exception(vm, error(vm), "URL exceeds 8192 UTF-8 bytes"));
         }
-        // crates.io and other public APIs refuse a request without one; scripts set no headers.
+        // crates.io and other public APIs refuse a request without a User-Agent.
         let user_agent = Header::text(
             "user-agent",
             concat!("dekopon-provider-python/", env!("CARGO_PKG_VERSION")),
@@ -754,7 +752,7 @@ for name, call in [('RequestException', lambda: r.get('')),
                 .as_ref()
                 .ok_or_else(|| exception(vm, error(vm), "http not granted"))?;
             http.send(request)
-                // Stable code only: never copy remote text, URL, or potentially sensitive host detail.
+                // The code alone: the host's message can name an address.
                 .map_err(|failure| exception(vm, error(vm), failure.code.as_str()))
         })?;
         if response.body.len() > BODY_BYTES {
@@ -774,10 +772,8 @@ for name, call in [('RequestException', lambda: r.get('')),
     }
 }
 
-// Preflight only, not a JSON parser: serde subsequently validates all grammar and UTF-8.
-// Scan the bounded body once, skipping strings (including escaped quotes/backslashes), so integer
-// lexemes cannot silently become rounded f64 values. Decimal/exponent tokens are left to serde's
-// finite-float decoding. No serde features that reinterpret actual object keys are needed.
+// serde would round a large integer to a float without a word, so refuse it here. serde still
+// checks the grammar.
 fn check_json_limits(body: &[u8]) -> Result<(), crate::value::ConversionError> {
     use crate::{limits::MAX_DEPTH, value::ConversionError};
     let mut depth = 0usize;
@@ -787,7 +783,7 @@ fn check_json_limits(body: &[u8]) -> Result<(), crate::value::ConversionError> {
     while let Some(&byte) = body.get(index) {
         if in_string {
             match byte {
-                b'\\' => index += 1, // The escaped byte cannot end the string.
+                b'\\' => index += 1,
                 b'"' => in_string = false,
                 _ => {}
             }

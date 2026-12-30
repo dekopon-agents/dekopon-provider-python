@@ -86,15 +86,13 @@ pub(crate) mod policy_module {
             ));
         }
 
-        // All public modules and their private dependency closures are loaded before this guard is
-        // installed. Return only an exact public module from the Rust-owned sys module rather than
-        // retaining or invoking Python-visible importlib/original-import callables.
+        // Return a module from the Rust-owned `sys`; never keep or call Python's own import
+        // functions.
         let modules = vm.sys_module.get_attr("modules", vm)?;
         let module = modules.get_item(name, vm)?;
 
-        // IMPORT_NAME passes a tuple of requested attributes. Permit public values such as
-        // `from json import loads`, but do not let IMPORT_FROM bind a private implementation name,
-        // a star-expanded namespace, or a module object such as json.decoder / re._parser.
+        // Refuse private names, `*` and modules, or `from json import decoder` would get around the
+        // list.
         if let Some(fromlist) = import_argument(&args, 3, "fromlist", vm)?
             && !vm.is_none(&fromlist)
         {
@@ -135,10 +133,8 @@ pub(crate) mod policy_module {
     }
 }
 
-/// `type` lives in RustPython's per-thread genesis context, shared by every interpreter on the
-/// thread (in wasm, the whole instance). Closing `type.__subclasses__` is scoped to one
-/// evaluation: dropping this puts it back, so the next interpreter initializes from a pristine
-/// `type` instead of failing in frozen `abc` code.
+// Every interpreter on a thread shares `type`, so dropping this puts `__subclasses__` back, or the
+// next one fails in frozen `abc` code.
 #[must_use]
 pub(crate) struct ClosedIntrospection {
     type_type: &'static Py<PyType>,
@@ -159,10 +155,8 @@ impl Drop for ClosedIntrospection {
 }
 
 pub(crate) fn install(vm: &VirtualMachine, sql: bool) -> PyResult<ClosedIntrospection> {
-    // Resolve the complete frozen/native dependency closure while the VM still has its pristine
-    // internal import machinery. Guest imports never execute that machinery.
-    // RustPython's frozen io.py requires a file-backed FileIO that its _io does not provide.
-    // Expose only _io's memory streams under the public io name before csv imports it.
+    // Import everything while RustPython's own import machinery is intact. Its frozen io.py needs a
+    // `FileIO` that `_io` lacks, so `io` is `_io`'s memory streams, set before csv imports it.
     let memory_io = vm.import("_io", 0)?;
     for name in ["open", "open_code", "FileIO"] {
         let _removed = memory_io.del_attr(name, vm);
@@ -176,9 +170,8 @@ pub(crate) fn install(vm: &VirtualMachine, sql: bool) -> PyResult<ClosedIntrospe
         .chain(sql.then_some("sqlite3"))
         .map(|name| vm.import(name, 0).map(|module| (name, module)))
         .collect::<PyResult<Vec<_>>>()?;
-    // Warm the numeric ABC caches for the supported scalars. Correctness no longer depends on
-    // this: the RustPython fork's _abc reads the native subclass list once type.__subclasses__ is gone.
-    // Never retain a callable that can restore or traverse the registry for a script.
+    // Cache warming is optional because the RustPython fork checks subclasses natively, so never
+    // expose a traversal callable to scripts.
     let numbers = vm.import("numbers", 0)?;
     let scalar_types = [
         vm.ctx.types.int_type.as_object().to_owned(),
@@ -199,8 +192,8 @@ pub(crate) fn install(vm: &VirtualMachine, sql: bool) -> PyResult<ClosedIntrospe
             issubclass.call((scalar.clone(), abc.clone()), vm)?;
         }
     }
-    // Counter.most_common(n) (behind statistics.mode) imports heapq lazily, which the guest guard
-    // refuses; bind the computation-only module now, as that lazy import would.
+    // `Counter.most_common(n)` and `statistics.mode` import heapq when called, which the guard
+    // refuses.
     let collections = vm.import("collections", 0)?;
     collections.set_attr("heapq", vm.import("heapq", 0)?, vm)?;
 
@@ -211,17 +204,14 @@ pub(crate) fn install(vm: &VirtualMachine, sql: bool) -> PyResult<ClosedIntrospe
     let modules_object = vm.sys_module.get_attr("modules", vm)?;
     let modules = PyDictRef::try_from_object(vm, modules_object)?;
 
-    // Capture identities before removing the builtins. If importlib or a transitive frozen module
-    // aliased one of these privileged callables, remove that alias too; comparing object identity
-    // avoids deleting unrelated public functions such as re.compile.
+    // Frozen modules can hold aliases of these. Compare identities, not names, or `re.compile` goes
+    // too.
     let privileged_callables = ["__import__"]
         .into_iter()
         .chain(REMOVED_BUILTINS)
         .filter_map(|name| vm.builtins.get_attr(name, vm).ok())
         .collect::<Vec<_>>();
-    // namedtuple calls guest eval after import, which the policy removes. Do not advertise a
-    // callable that fails with NameError or restore eval, under collections or any alias such as
-    // statistics.namedtuple; existing import-time tuples survive.
+    // namedtuple calls the `eval` that this policy removes, so it would only fail with a NameError.
     let namedtuple = collections.get_attr("namedtuple", vm)?;
     let denied_modules = DENIED_MODULES
         .iter()
@@ -229,9 +219,7 @@ pub(crate) fn install(vm: &VirtualMachine, sql: bool) -> PyResult<ClosedIntrospe
         .collect::<Vec<_>>();
 
     for module in modules.values_vec() {
-        // Module specs/loaders lead back into frozen importlib functions that are not part of the
-        // public module contract. They are unnecessary after eager loading and would otherwise be
-        // an alternate path around the exact-name guard.
+        // Loaders and specs lead back to frozen importlib functions, a way around the guard.
         for metadata in ["__loader__", "__spec__", "__cached__", "__file__"] {
             let _removed = module.del_attr(metadata, vm);
         }
@@ -255,16 +243,13 @@ pub(crate) fn install(vm: &VirtualMachine, sql: bool) -> PyResult<ClosedIntrospe
         }
     }
 
-    // enum is an implementation detail of re and was the shortest path to enum.sys.modules.
-    // RegexFlag has already been constructed, and normal matching/compilation does not need this
-    // module-global reference after initialization.
+    // `re.enum` leads to `enum.sys.modules`, and `re` no longer needs it.
     if let Some((_, re_module)) = public_modules.iter().find(|(name, _)| *name == "re") {
         let _removed = re_module.del_attr("enum", vm);
     }
 
-    // RustPython's global type-subclass registry exposes frozen importlib loader classes (and its
-    // 0.5.0 enumeration can itself panic on internal static types). It is not part of python.eval's
-    // supported surface, so remove the Python-visible traversal after trusted initialization.
+    // `type.__subclasses__` reaches importlib's loader classes, and RustPython 0.5.0 can panic
+    // while listing them.
     let type_type = vm.ctx.types.type_type;
     let name = vm.ctx.intern_str("__subclasses__");
     type_type.modified();
@@ -283,21 +268,19 @@ pub(crate) fn install(vm: &VirtualMachine, sql: bool) -> PyResult<ClosedIntrospe
         let _removed = builtins.del_item(name, vm);
     }
 
-    // Replace the Python-visible registry with the closed public set. This removes importlib,
-    // policy-module, and denied-module recovery through any residual transitive sys reference.
+    // A leftover reference to the real `sys` must not lead back to importlib or a denied module.
     let public_registry = vm.ctx.new_dict();
     for (name, module) in public_modules {
         public_registry.set_item(name, module, vm)?;
     }
-    // Only here: earlier, it would take the real `sys`'s place among `denied_modules`, and references
-    // to that one would stay in the loaded modules.
+    // Not earlier: it would stand in for the real `sys` among `denied_modules`, and references to
+    // that one would survive.
     public_registry.set_item("sys", script_sys, vm)?;
     vm.sys_module.set_attr("modules", public_registry, vm)?;
     Ok(closed)
 }
 
 pub(crate) fn is_allowed_module(name: &str) -> bool {
-    // `sys` is this provider's own small module, never the interpreter's.
     ALLOWED_MODULES.contains(&name)
         || name == "sys"
         || (name == "sqlite3" && crate::sqlite::active())

@@ -1,4 +1,3 @@
-//! Invocation-only sqlite3 subset over the same connection and WAL adapter as turso.exec.
 use dekopon_turso_sql_io::turso_core::{
     Connection, IO, LimboError, Numeric, Statement, StepResult, Value,
 };
@@ -34,8 +33,7 @@ pub(crate) fn with_connection<T>(
     CURRENT.with(|cell| *cell.borrow_mut() = Some((Arc::clone(connection), Arc::clone(engine))));
     let _reset = Reset;
     let result = run();
-    // The VM can exit with a live write transaction on either success or exception.
-    // Discard it before the shared adapter checkpoints committed WAL frames.
+    // A script can end with a write pending; discard it before the adapter checkpoints.
     if !connection.get_auto_commit() {
         execute_no_rows(connection, engine, "ROLLBACK", Vec::new())?;
     }
@@ -256,8 +254,8 @@ pub(crate) mod sqlite_module {
                     Ok(()) => run_sql(&connection, &engine, "RELEASE executemany", vm)?,
                     Err(error) => {
                         if connection.get_auto_commit() {
-                            // The engine already rolled back the whole transaction (an
-                            // `OR ROLLBACK` conflict clause) and dropped the savepoint.
+                            // An `OR ROLLBACK` clause made the engine roll back the whole
+                            // transaction, savepoint included.
                             return Err(engine_error(
                                 vm,
                                 error,

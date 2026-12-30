@@ -44,8 +44,8 @@ fn fill_random02(destination: &mut [u8]) -> Result<(), getrandom02::Error> {
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 getrandom02::register_custom_getrandom!(fill_random02);
 
-// ahash initializes its two sets of four u64 keys once, in RustPython's
-// genesis context. Only that getrandom 0.3 request gets a reproducible seed.
+// Only this getrandom 0.3 request, which seeds RustPython's hash tables once at build time, gets a
+// fixed seed.
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 thread_local! {
     static HASH_SEED: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };

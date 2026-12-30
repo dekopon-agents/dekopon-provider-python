@@ -1,4 +1,3 @@
-//! Several scripts at once, as background jobs of one child script, and what each one did.
 use std::{
     collections::{BTreeMap, TryReserveError},
     fmt::Write,
@@ -7,18 +6,12 @@ use std::{
 use super::{Answer, Child, SpawnFailure};
 use crate::limits::{SCRIPT_BYTES, STDOUT_BYTES};
 
-/// The shell remembers this many finished jobs. A script with more could lose the first ones.
+// The shell remembers this many finished jobs. A script with more could lose the first ones.
 const JOBS: usize = 256;
 
-/// Ends the `stderr` of a script whose result never came.
 const NO_RESULT: &str = "run_all: the shell stopped before this script's result came back. It may have run; stdout is the shell's last output.\n";
 
-/// Runs every script and returns the answers in the order given. `run` runs one child to its end
-/// and keeps a number of bytes of its stdout.
-///
-/// Each child starts as many of the waiting scripts as there are free job slots. When it starts
-/// none, because no slot is free or a script does not parse, the first runs as a child of its own.
-/// A script that was started, or may have been, is never run again.
+// A script that was started, or may have been, is never run again.
 pub(super) fn gather(
     scripts: &[&str],
     mut run: impl FnMut(&str, usize) -> Result<Child, SpawnFailure>,
@@ -28,7 +21,6 @@ pub(super) fn gather(
     while let Some(first) = waiting.first().copied() {
         let pieces: Vec<&str> = waiting.iter().map(|index| scripts[*index]).collect();
         if let Some(script) = joined(&pieces) {
-            // Past the scripts' own output there is a short header for each.
             let child = run(&script, STDOUT_BYTES + SCRIPT_BYTES)?;
             let (mut started, rest) = split(&child.stdout, pieces.len());
             // Only a script that found no free slot (0) or did not parse (2) surely started none.
@@ -70,8 +62,7 @@ pub(super) fn gather(
         .collect())
 }
 
-/// The answers so far, by index, each with the size its output had. Together they keep 4 MiB of
-/// text: the largest is cut first, so one big answer leaves the others whole.
+// The largest output is cut first, so that one big answer leaves the others whole.
 #[derive(Default)]
 struct Answers {
     ran: BTreeMap<usize, (usize, Answer)>,
@@ -97,25 +88,17 @@ impl Answers {
     }
 }
 
-/// As many of the first `scripts` as fit in one script, or `None` for fewer than two.
-///
-/// It starts jobs until no slot is free, because a job that then ran in the foreground would take
-/// every result with it if it hit a limit. Each writes to its own file, because the shell shows
-/// only part of what a job prints. A second file gets what the shell says when it ends a job early.
-///
-/// It prints `<index>` on a line when it starts a job. For a job that has ended it prints `<bytes
-/// sent> <bytes written> <end bytes> <index> <status>` on a line, then both files. A small one
-/// goes out as soon as it is waited for, so it is safe if the shell then stops. The others follow,
-/// smallest first, in what is left of 4 MiB and the one byte that shows a cut. A job that the shell
-/// had to stop, for its time or its memory, hands no file back, so an empty one stands in.
+// Start jobs only while a slot is free: a job run in the foreground takes every result with it when
+// it hits a limit. Each writes to a file, because the shell shows only part of what a job prints.
+// Small results go out as soon as they are waited for, in case the shell stops; a job the shell had
+// to stop leaves no file.
 fn joined(scripts: &[&str]) -> Option<String> {
-    // No script may touch the files and variables used here.
     let mut own = "run_all".to_owned();
     while scripts.iter().any(|script| script.contains(&own)) {
         own.push('_');
     }
     let room = STDOUT_BYTES + 1;
-    // Cutting a file holds it twice, so a larger one is left whole.
+    // Cutting a file holds it twice in memory, so leave a larger one whole.
     let cuttable = 3 * STDOUT_BYTES;
     let finish = format!(
         r#"done
@@ -154,10 +137,9 @@ done
     for (n, piece) in scripts.iter().take(JOBS).enumerate() {
         let before = script.len();
         let (open, close) = brackets(n);
-        // `true` is there for a script that is empty or only a comment. Output past the limit is
-        // dropped in the job, because the parent holds what every job wrote. A script that ends
-        // with `exit` skips that, and so does more than the job could copy. Clear the shell's
-        // job announcement before wait delivers the job's diagnostics to the same file.
+        // `true` is for a script that is empty or only a comment. Drop extra output in the job,
+        // because the parent holds what every job wrote. Clear the shell's job announcement before
+        // `wait` writes the job's diagnostics to the same file.
         _ = write!(
             script,
             r#"jobs 2>{own}_room >/dev/null
@@ -192,9 +174,8 @@ exit ${own}_status
     (fitted > 1).then_some(script)
 }
 
-/// What goes around the script at `index`, different for each. A here-document or a quote that one
-/// script leaves open can end in a later one, whose lines would then run in the first one's job and
-/// again in their own. The later one's brackets don't close the first one's, so nothing parses.
+// Different for each script: a quote or here-document that one leaves open could end in a later
+// one, whose lines would then run twice. With other brackets nothing parses.
 fn brackets(index: usize) -> (String, String) {
     let (mut open, mut close) = (String::new(), String::new());
     for bit in 0..JOBS.ilog2() {
@@ -209,19 +190,15 @@ fn brackets(index: usize) -> (String, String) {
     (open, close)
 }
 
-/// What one job did.
 #[derive(Debug, Eq, PartialEq)]
 struct Piece<'a> {
     status: u8,
-    /// How much of its output was sent, and how much there was.
     sent: usize,
     written: usize,
-    /// The output that was sent, then what the shell said when it ended the job early.
     stdout: &'a [u8],
 }
 
 impl Piece<'_> {
-    /// The answer, and the size its output had.
     fn answer(&self, stderr: &str) -> Result<(usize, Answer), TryReserveError> {
         if self.sent < self.written {
             // Without the last byte the text ends in a cut, never in a replacement.
@@ -240,8 +217,6 @@ impl Piece<'_> {
     }
 }
 
-/// Those of `count` scripts that say they started, each with what it did if that came back, and whatever
-/// follows the last result.
 fn split(stdout: &[u8], count: usize) -> (BTreeMap<usize, Option<Piece<'_>>>, &[u8]) {
     let mut started = BTreeMap::new();
     let mut rest = stdout;

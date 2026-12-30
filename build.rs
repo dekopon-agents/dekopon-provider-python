@@ -1,4 +1,3 @@
-// Freeze the imports of the locked standard library after applying the provider overrides.
 use rustpython_ruff_python_ast::{ExceptHandler, Stmt};
 use std::{
     collections::{HashMap, HashSet},
@@ -12,8 +11,8 @@ fn module_path(name: &str) -> PathBuf {
     name.split('.').collect()
 }
 
-// Follow module-level imports and their fallbacks in the locked sources. Once the
-// guard is installed, function bodies can only import already-loaded public modules.
+// Follow only module-level imports: once the guard is installed, a function body can import only
+// what is already loaded.
 fn imports(body: &[Stmt], package: &Path, pending: &mut Vec<PathBuf>) {
     for stmt in body {
         match stmt {
@@ -29,7 +28,6 @@ fn imports(body: &[Stmt], package: &Path, pending: &mut Vec<PathBuf>) {
                 if let Some(module) = &i.module {
                     base.push(module_path(module.as_str()));
                 }
-                // A name in a from-list can itself be a submodule (e.g. json.scanner).
                 pending.extend(i.names.iter().map(|n| base.join(n.name.as_str())));
                 pending.push(base);
             }
@@ -49,7 +47,7 @@ fn freeze(lib: &Path, frozen: &Path, mut patches: HashMap<&Path, String>) -> io:
     if frozen.try_exists()? {
         fs::remove_dir_all(frozen)?;
     }
-    // Private imports in policy::install and RustPython's startup codecs.
+    // Private imports that policy::install and RustPython's startup need.
     let codecs = ["encodings.ascii", "encodings.latin_1", "encodings.utf_8"];
     let mut pending = ALLOWED_MODULES
         .iter()
@@ -71,7 +69,7 @@ fn freeze(lib: &Path, frozen: &Path, mut patches: HashMap<&Path, String>) -> io:
         let source = match patches.remove(file.as_path()) {
             Some(source) => source,
             None if lib.join(&file).try_exists()? => fs::read_to_string(lib.join(&file))?,
-            None => continue, // Native module or imported attribute.
+            None => continue,
         };
         let package = file.parent().ok_or_else(|| changed(file.display()))?;
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -187,7 +185,6 @@ fn main() -> io::Result<()> {
             raise TypeError('seed must be None, int, or float')
 "#,
     );
-    // No process/fork lifecycle exists in the component.
     replace(
         &mut random,
         "if hasattr(_os, \"fork\"):\n    _os.register_at_fork(after_in_child=_inst.seed)",
@@ -205,7 +202,7 @@ fn main() -> io::Result<()> {
         "if t < max_fold_seconds and sys.platform.startswith(\"win\"):",
         "if False:  # UTC has no Windows local-time restriction",
     )?;
-    // These legacy readers still work, without runtime imports after the guest guard.
+    // The guard refuses an import made at call time, so drop these warnings and keep the readers.
     const WARNING: &str = "        import warnings\n        warnings.warn(";
     const END: &str = "                      stacklevel=2)\n";
     occurrences(&datetime, WARNING, 2)?;
@@ -216,8 +213,7 @@ fn main() -> io::Result<()> {
         datetime.replace_range(start..end, "");
     }
     patches.insert(Path::new("_pydatetime.py"), datetime);
-    // re's deprecation and nested-set warnings import `warnings` at call time, which the guest
-    // guard refuses; drop the warning, keep the result. The rest of `re` stays frozen upstream.
+    // The guard refuses an import made at call time, so drop the warnings and keep the result.
     for module in ["re/__init__.py", "re/_parser.py"] {
         let mut source = read(module)?;
         drop_warnings(&mut source)?;

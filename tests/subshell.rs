@@ -1,4 +1,3 @@
-//! `dekopon_subshell` runs child scripts only through the invocation's spawn import.
 use dekopon_provider_sdk_testkit::{ChildInput, ChildScript, Harness, Native};
 use dekopon_python_provider::PythonProvider;
 use serde_json::{Value, json};
@@ -79,7 +78,6 @@ fn run_returns_completed_run_with_child_status_and_stdout() -> std::io::Result<(
 #[test]
 fn child_output_is_capped_on_a_utf8_boundary_and_flagged() -> std::io::Result<()> {
     on_big_stack(|| {
-        // Three bytes a character, so neither cap falls on a character's edge.
         let local = Native::<PythonProvider>::new()
             .child(ChildScript {
                 stderr: "€".repeat(STDERR_BYTES),
@@ -211,7 +209,6 @@ fn subshell_errors_and_closed_imports() -> std::io::Result<()> {
             oversized,
             "SubshellError: script exceeds 65536 UTF-8 bytes\n"
         );
-        // Each letter would otherwise run as a script.
         assert_eq!(
             failure(&local, "s.run_all('gh pr list')"),
             "TypeError: run_all takes a list of scripts: run_all([script])\n"
@@ -290,7 +287,6 @@ fn subshell_reports_the_failing_python_components_status_and_text() -> serde_jso
     let child = Harness::<PythonProvider>::get(&component)
         .call("python.eval", json!({"script":code}))
         .unwrap();
-    // The testkit scripts the spawn import. Feed it the component's actual streams and status.
     let script = format!("python -c \"{code}\"");
     let parent = Harness::<PythonProvider>::get(&component)
         .child(ChildScript {

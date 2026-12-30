@@ -93,7 +93,8 @@ datafusion-physical-plan = { git = "https://github.com/dekopon-agents/datafusion
 datafusion-pruning = { git = "https://github.com/dekopon-agents/datafusion.git", rev = "a07792dfe6246662d8371fd72e513c0aa159f0e2" }
 datafusion-session = { git = "https://github.com/dekopon-agents/datafusion.git", rev = "a07792dfe6246662d8371fd72e513c0aa159f0e2" }
 datafusion-sql = { git = "https://github.com/dekopon-agents/datafusion.git", rev = "a07792dfe6246662d8371fd72e513c0aa159f0e2" }
-# RustPython 0.5.0 with this provider's changes. build.rs selects Python sources from crates.io.
+# Our fork of RustPython 0.5.0: change every `rev` for it together. build.rs takes the Python
+# sources from crates.io.
 rustpython-codegen = { git = "https://github.com/dekopon-agents/RustPython", rev = "32d6806e5c8852de9eead3aab4189af41977868f" }
 rustpython-common = { git = "https://github.com/dekopon-agents/RustPython", rev = "32d6806e5c8852de9eead3aab4189af41977868f" }
 rustpython-compiler = { git = "https://github.com/dekopon-agents/RustPython", rev = "32d6806e5c8852de9eead3aab4189af41977868f" }

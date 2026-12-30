@@ -1,5 +1,5 @@
-//! Broker-only primitive PRNG, adapted from rustpython-stdlib 0.5.0 src/random.rs.
-//! Keep the MT19937 algorithm/state format; replace OS seeding with lazy broker entropy.
+// Adapted from rustpython-stdlib 0.5.0's src/random.rs; keep the MT19937 algorithm and state
+// format.
 
 pub(crate) use _random::module_def;
 
@@ -73,7 +73,6 @@ mod _random {
         fn seed(&self, n: OptionalOption<PyObjectRef>, vm: &VirtualMachine) -> PyResult<()> {
             *self.rng.lock() = match n.flatten() {
                 Some(n) => {
-                    // Preserve numeric seeding without retaining any hash implementation.
                     let (_, mut key) = match n.downcast::<PyInt>() {
                         Ok(n) => n.as_bigint().abs(),
                         Err(obj) if obj.class().is(vm.ctx.types.float_type) => {
@@ -137,7 +136,6 @@ mod _random {
                         }));
 
                         let uint = BigUint::new(word_array);
-                        // very unlikely but might as well check
                         let sign = if uint.is_zero() {
                             Sign::NoSign
                         } else {

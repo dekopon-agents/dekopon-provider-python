@@ -1,4 +1,3 @@
-//! Invocation-only clock facade; never read time while describing or proposing a command.
 use std::cell::RefCell;
 
 use dekopon_provider_sdk::provider::{Clock, Monotonic};

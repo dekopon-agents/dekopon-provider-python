@@ -1,5 +1,3 @@
-//! `run_all` against the real shell. The testkit answers a child script with fixed output, so the
-//! joined script runs here first, and what the shell printed is then the testkit's answer.
 use std::{
     collections::BTreeMap,
     sync::{Arc, Condvar, LazyLock, Mutex},
@@ -26,7 +24,6 @@ const PATIENCE: Duration = Duration::from_secs(20);
 #[derive(Default)]
 struct Seen {
     started: usize,
-    /// The words of `last` and `hold` that have ended, in that order.
     ended: Vec<String>,
     results: BTreeMap<JobId, Option<Arc<JobResult>>>,
 }
@@ -37,11 +34,9 @@ impl Seen {
     }
 }
 
-/// A shell with `slots` background slots, each job on a thread of its own.
 #[derive(Clone)]
 struct Shell {
     slots: usize,
-    /// What is left of the turn, for every script and every job together.
     calls: CallBudget,
     stop: CancelSignal,
     seen: Arc<(Mutex<Seen>, Condvar)>,
@@ -57,7 +52,7 @@ impl Shell {
         }
     }
 
-    /// A busy machine must not end a script before the limit that its test is about.
+    // A busy machine must not end a script before the limit that its test is about.
     fn limits() -> Limits {
         Limits {
             timeout: 10 * PATIENCE,
@@ -75,13 +70,11 @@ impl Shell {
         changed
     }
 
-    /// Whether `ready` came true before `stop` did or patience ran out.
     fn until(&self, ready: impl Fn(&Seen) -> bool, stop: impl Fn() -> bool) -> bool {
         let deadline = Instant::now() + PATIENCE;
         self.unless(ready, || stop() || Instant::now() > deadline)
     }
 
-    /// Whether `ready` came true before `stop` did.
     fn unless(&self, ready: impl Fn(&Seen) -> bool, stop: impl Fn() -> bool) -> bool {
         let mut seen = self.seen.0.lock().unwrap();
         while !ready(&seen) {
@@ -105,7 +98,6 @@ impl Shell {
         }
     }
 
-    /// Limits of its own, as each script has and as each job has.
     fn tree(&self) -> TreeContext {
         TreeContext::new(Self::limits(), self.calls.clone(), threads())
             .with_cancel(vec![self.stop.clone()])
@@ -126,12 +118,10 @@ impl Shell {
         }
     }
 
-    /// Every child that `run_all(scripts)` runs, in order.
     fn children(&self, scripts: &[&str]) -> Vec<ChildScript> {
         children(scripts, |script| self.child(script))
     }
 
-    /// `run_all(scripts)` as Python sees it, with this shell running its children.
     fn run_all(&self, scripts: &[&str]) -> Value {
         python(scripts, self.children(scripts))
     }
@@ -170,7 +160,6 @@ fn threads() -> ShellThreads {
     ShellThreads::new(64, RUNTIME.handle().clone())
 }
 
-/// Prints `[returncode, stdout, stderr, truncated]` of each result, with long output as its length.
 fn program(scripts: &[&str]) -> Value {
     let body = format!(
         "import json, dekopon_subshell as s
@@ -213,7 +202,6 @@ impl CapabilityInvoker for Shell {
     }
 
     fn job_control(&self) -> Option<&dyn JobControl> {
-        // Without control the shell runs every job in the foreground, as it does with no slots.
         (self.slots > 0).then_some(self)
     }
 
@@ -228,7 +216,6 @@ impl CapabilityInvoker for Shell {
         let number = || words[0].parse::<usize>().unwrap();
         let cancelled = || tree.is_cancelled();
         let (met, text) = match call.word.as_str() {
-            // Ends once this many have started.
             "meet" => {
                 self.update(|seen| seen.started += 1);
                 (
@@ -236,13 +223,11 @@ impl CapabilityInvoker for Shell {
                     format!("met {}\n", words[1]),
                 )
             }
-            // Ends once this many others have ended.
             "after" => {
                 let met = self.until(|seen| seen.ended.len() >= number(), cancelled);
                 self.update(|seen| seen.ended.push(words[1].clone()));
                 (met, format!("{}\n", words[1]))
             }
-            // Ends only when it is stopped.
             "hold" => {
                 self.update(|seen| seen.started += 1);
                 self.until(|_| false, cancelled);
@@ -259,7 +244,6 @@ impl CapabilityInvoker for Shell {
             _ => return dekopon_shell::render_run(call, None, streams),
         };
         match render_command(streams, &text, String::new(), u8::from(!met)) {
-            // The shell gives back the call of a command that only returned text.
             RunResult::Returned(result) => RunResult::Uncertain(result),
             result => result,
         }
@@ -364,7 +348,6 @@ impl JobControl for Shell {
     }
 }
 
-/// How many of `ran` came back whole with this output.
 fn count(ran: &Value, output: &str) -> usize {
     let whole = json!([0, output, "", false]);
     ran.as_array()
@@ -415,13 +398,11 @@ fn each_script_keeps_its_own_result_with_many_slots_with_one_and_with_none() {
         "# only a comment",
         "printf 'no newline'",
         "echo out; echo err >&2; false",
-        // Looks like the joined script's own lines.
         "printf '3\\n3 3 0 3 0\\n'",
         "nosuchword",
         "cat <<'X'\n$HOME `x`\nX",
         "set -e; false; echo never",
         "echo $((1/0))",
-        // A file is the script's own, and so is a name that `run_all` would use.
         "echo x >>file; cat file",
         "echo x >>file; cat file",
         "echo x >run_all_out_0; cat run_all_out_0",
@@ -449,7 +430,6 @@ fn each_script_keeps_its_own_result_with_many_slots_with_one_and_with_none() {
         for slots in [20, 6, 1, 0] {
             let scripts = &scripts;
             scope.spawn(move || {
-                // Joined jobs redirect stderr into stdout. A standalone child keeps it separate.
                 let mut room = STDOUT_BYTES;
                 let mut expected = Vec::new();
                 for (status, out, err) in small {
@@ -479,7 +459,6 @@ fn a_script_that_does_not_parse_fails_alone() {
         let shell = Shell::new(slots);
         let scripts = ["echo a; exit 3", "echo 'b", &big, "echo c"];
         let children = shell.children(&scripts);
-        // The two after it still share one child.
         assert!(slots == 0 || children.last().unwrap().script.contains("echo c\n"));
         let ran = python(&scripts, children);
         let error = ran[1][2].as_str().unwrap();
@@ -514,7 +493,6 @@ fn a_stray_quote_does_not_close_in_another_script() {
 
 #[test]
 fn a_here_document_left_open_does_not_run_another_script_twice() {
-    // The body of the second lacks its last newline, so its `EOF` is not on a line of its own.
     let post = |n: usize, end: &str| format!("cat <<'EOF' >body\ntext {n}{end}EOF\nmeet 0 {n}");
     let scripts = [post(1, "\n"), post(2, ""), post(3, "\n"), post(4, "\n")];
     let scripts = scripts.each_ref().map(String::as_str);
@@ -594,7 +572,6 @@ fn nothing_one_script_leaves_open_ends_in_another() {
 
 #[test]
 fn a_call_budget_that_runs_out_keeps_every_result_that_finished() {
-    // Slots, scripts and calls left. A loop over `run` gets as many results as there are calls.
     for (slots, scripts, calls) in [(0, 10, 8), (6, 7, 6), (6, 30, 20), (1, 5, 3), (20, 10, 8)] {
         let shell = Shell::with_calls(slots, calls);
         let ran = shell.run_all(&vec!["meet 0 x"; scripts]);
@@ -610,7 +587,6 @@ fn a_call_budget_that_runs_out_keeps_every_result_that_finished() {
             .iter()
             .filter(|one| **one == joined || **one == alone);
         assert_eq!(others.count(), scripts - calls, "{slots} slots: {ran}");
-        // None ran twice.
         assert_eq!(shell.update(|seen| seen.started), calls, "{slots} slots");
     }
 }
@@ -660,11 +636,9 @@ fn big_outputs_that_together_pass_what_the_shell_holds_leave_the_others_whole() 
 
 #[test]
 fn a_shell_that_runs_out_of_room_keeps_what_it_had_printed_and_runs_nothing_twice() {
-    // Five of 60 MiB, and the shell holds 256.
     let big = format!("meet 0 x; big {}", 60 * 1024 * 1024);
     let shell = Shell::new(6);
     let ran = shell.run_all(&["echo a", &big, &big, &big, &big, &big]);
-    // The parent shell's stderr accompanies every result, even one it finished printing.
     let error = ran[0][2].as_str().unwrap();
     assert!(
         error.starts_with("dekopon-shell: the script needed more than 256 MiB of memory"),
@@ -732,7 +706,6 @@ fn a_stop_ends_every_script() {
     }
 }
 
-/// `run_all(scripts)` where the first child prints this and each later one echoes its script.
 fn fixed(scripts: &[&str], status: u8, stdout: &[u8]) -> Value {
     let mut first = Some(stdout.to_vec());
     let children = children(scripts, |script| {
@@ -756,7 +729,6 @@ fn a_shell_that_stops_early_fails_only_the_scripts_it_had_started() {
     let why = "run_all: the shell stopped before this script's result came back. It may have run; stdout is the shell's last output.\n";
     let held = "dekopon-shell: script tried to hold more than 9 bytes\n";
     for (status, stdout, expected) in [
-        // The third never started, so it still runs.
         (
             2,
             format!("0\n1\n2 2 0 1 0\nb\n{held}"),
@@ -766,7 +738,6 @@ fn a_shell_that_stops_early_fails_only_the_scripts_it_had_started() {
                 [0, "echo c\n", "", false]
             ]),
         ),
-        // A result cut off by the end of the output is not a result.
         (
             0,
             "0\n1\n2\n2 2 0 1 0\nb\n2 2 0 2 0\nc\n9 9 0 0 0\na".to_owned(),
@@ -776,7 +747,6 @@ fn a_shell_that_stops_early_fails_only_the_scripts_it_had_started() {
                 [0, "c\n", "", false]
             ]),
         ),
-        // What the shell says when it ends one job follows what that job wrote.
         (
             0,
             "0\n1\n2\n2 2 5 2 124\nc\nlate\n2 2 0 0 0\na\n0 0 0 1 0\n".to_owned(),
@@ -797,7 +767,6 @@ fn a_shell_that_stops_without_a_word_runs_nothing_again() {
     let why = "the shell panicked\nrun_all: the shell stopped before this script's result came back. It may have run; stdout is the shell's last output.\n";
     for status in [70, 1, 124, 130] {
         let failed = json!([status, "", why, false]);
-        // With one slot the first script has its result before the shell stops.
         for (before, expected) in [
             (vec![], json!([failed, failed, failed])),
             (
@@ -827,7 +796,6 @@ fn a_shell_that_stops_without_a_word_runs_nothing_again() {
 
 #[test]
 fn replaced_bytes_are_reported_for_their_own_script_and_a_cut_character_is_not() {
-    // Three bytes a character, so the cut does not fall on a character's edge.
     let long = "€".repeat(STDOUT_BYTES / 3 + 1).into_bytes();
     let sent = STDOUT_BYTES + 1 - 2;
     let mut stdout = b"0\n1\n2\n2 2 0 1 0\n\xff\n".to_vec();
@@ -835,7 +803,6 @@ fn replaced_bytes_are_reported_for_their_own_script_and_a_cut_character_is_not()
     stdout.extend(&long[..sent]);
     stdout.extend(b"end\n");
     stdout.extend(format!("0 {} 0 2 0\n", long.len()).bytes());
-    // A byte that is not UTF-8 is three bytes of text, and the text is what has to fit.
     let left = STDOUT_BYTES - "\u{fffd}\n".len();
     assert_eq!(
         fixed(&["echo a", "echo b", "echo c"], 0, &stdout),
@@ -852,9 +819,7 @@ fn a_long_list_shares_children_and_a_long_script_runs_alone() {
     let long = format!("echo {}", "x".repeat(SCRIPT_BYTES / 2));
     let longest = format!("echo {}", "x".repeat(SCRIPT_BYTES - 5));
     for (scripts, python, children) in [
-        // Two do not fit in one script.
         (vec![&long[..]; 2], "['echo ' + 'x' * 32768] * 2", 2),
-        // One of its own, then the other two together.
         (
             vec![&longest[..], "true", "true"],
             "['echo ' + 'x' * 65531, 'true', 'true']",
@@ -969,7 +934,6 @@ fn stdin_examples_in_errors_and_help_pass_the_text() {
     assert_eq!(output.status, 0, "{}", output.stderr);
     assert_eq!(output.stdout, pipe);
     assert_eq!(output.children[1].stdin, ChildInput::Inherit(pipe));
-    // Replay the actual child script with an fs put that echoes its input.
     let saved = Shell::new(0).child(&output.children[0].script);
     assert_eq!(saved.status, 0);
     assert_eq!(saved.stdout, "$HOME\ncafé\n".as_bytes());
