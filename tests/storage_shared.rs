@@ -1,4 +1,3 @@
-//! Two real components, one owner-selected agent namespace, distinct invocations.
 mod common;
 use common::{TestResult, component};
 use dekopon_broker::{
@@ -117,8 +116,6 @@ fn grant_in_namespace(
     )?)
 }
 
-// Every physical data token must correspond to one of the fixed database or its
-// engine-managed WAL sidecars. vfs_stat resolves names without creating a file.
 fn namespace_objects(host: &StorageHost, root: &std::path::Path) -> TestResult<Vec<String>> {
     fn data_files(path: &std::path::Path, found: &mut Vec<String>) -> std::io::Result<()> {
         for entry in std::fs::read_dir(path)? {
@@ -326,7 +323,6 @@ fn storage_set(
     })
 }
 
-// Keep fixture errors separate from the broker rejections asserted below.
 fn broker_load(
     registry: BrokerProviderRegistry,
     python: ConstraintSet,
@@ -576,8 +572,8 @@ async fn built_python_and_turso_cross_read_persisted_rows_both_directions() -> T
         json!([[1, 7, 1.25, "label", "626C6F62", null], [1]]),
         "{bind}"
     );
-    // Without checkpoints, accumulated 64 KiB WAL frames exceed the host's per-call read
-    // ceiling; reopen can silently miss frames, so assert the row count, not just success.
+    // Without checkpoints the 64 KiB WAL frames pass the host's read limit, and a reopen can
+    // silently miss rows, so count them.
     for index in 0..8 {
         let p = run("python", "python.sqlite-eval", python(&format!("import sqlite3\nc=sqlite3.connect()\nc.execute('INSERT INTO note (body) VALUES (?)', ('checkpoint-{index}',))\nc.commit()\nc.close()")))
             .await.expect("checkpointed Python write");
@@ -587,8 +583,6 @@ async fn built_python_and_turso_cross_read_persisted_rows_both_directions() -> T
         .await
         .expect("WAL does not accumulate past the read ceiling");
     assert_eq!(reopened["results"][0]["rows"][0][0], 10, "{reopened}");
-    // The VM error and stdout must survive cleanup; the next built Turso invocation
-    // must reopen successfully with no uncommitted row or stranded WAL frames.
     let failed = python_run("python.sqlite-eval", python("import sqlite3\nc=sqlite3.connect()\nc.execute(\"INSERT INTO note (body) VALUES ('discard after error')\")\nprint('before division')\n1/0"))
         .await.expect("Python exception after write");
     assert_eq!(failed.status, 1, "{failed:?}");
@@ -1100,8 +1094,8 @@ async fn checkpoint_refusal_preserves_output_and_warns_against_repeating_commits
             None,
         )
     };
-    // Fill six 64 KiB pages. The padding separates the next new page from
-    // the modified ones so the refused write is a single-page checkpoint I/O.
+    // The padding keeps the next new page away from the changed ones, so the refused write is one
+    // checkpoint page.
     for setup in [
         "c.execute('CREATE TABLE data (v BLOB)')\n\
          c.execute('CREATE TABLE pad (v BLOB)')",
@@ -1124,7 +1118,6 @@ async fn checkpoint_refusal_preserves_output_and_warns_against_repeating_commits
         String::from_utf8(output.stdout)?,
         "before\ncommitted\n[python sql: the script ran, and every commit() that returned is saved. Sending those writes again would do them twice.]\n"
     );
-    // Give the checkpoint room on reopen and verify the saved rows without retrying.
     drop(registry);
     drop(host);
     let host = StorageHost::open(

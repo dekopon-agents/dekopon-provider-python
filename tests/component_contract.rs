@@ -1,4 +1,3 @@
-//! Provider-specific authority checks run by the ordinary shared-workflow test suite.
 use std::{path::PathBuf, process::Command};
 
 #[test]
@@ -41,7 +40,6 @@ fn component_has_exact_combined_toolkit_authority() {
     );
 }
 
-/// The folder of the `rustpython-vm` that the component is compiled from.
 fn rustpython_vm_dir() -> Result<PathBuf, Box<dyn std::error::Error>> {
     let output = Command::new(env!("CARGO"))
         .args(["metadata", "--locked", "--format-version", "1"])

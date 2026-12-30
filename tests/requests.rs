@@ -1,4 +1,3 @@
-//! Broker-mediated HTTP is available only inside one authorized invocation.
 mod common;
 use common::{TestResult, component};
 use dekopon_broker_host::{BrokerHostError, HostCallRejection, PolicyViolation};
@@ -8,7 +7,6 @@ use dekopon_python_provider::PythonProvider;
 use serde_json::{Value, json};
 
 fn script() -> TestResult<HttpScript> {
-    // The deployed crates.io GET use case, served locally by the broker's HTTP fixture.
     Ok(HttpScript::new(
         "crates.io",
         "GET",
@@ -82,14 +80,11 @@ fn broker_denies_without_http_grant_and_next_invocation_remains_isolated() {
                 result(&first.stdout).unwrap(),
                 json!([200, "serde", "1.0.229"])
             );
-            // A separate VM cannot reuse the prior invocation's HTTP grant. The new invocation
-            // has its own handle, but without a broker grant its request is denied.
             let no_grant = Native::<PythonProvider>::new();
             let denied = no_grant.call("python.eval", &program("https://crates.io").to_string());
             assert_eq!(denied.status, 1);
             assert_eq!(denied.stderr, "RequestException: denied\n");
-            // Native records attempted calls *before* checking its fixture; one denied attempt
-            // must not be mistaken for a successful network request or reused first fixture.
+            // Native records a call before it checks its fixture.
             assert_eq!(no_grant.requests().len(), 1);
             let real_denial = Harness::<PythonProvider>::get(component().unwrap())
                 .call("python.eval", program("https://crates.io"))
@@ -168,7 +163,6 @@ fn broker_denies_out_of_scope_host_and_method_before_transport() -> TestResult<(
         "{error:?}"
     );
 
-    // A GET grant cannot be used for HEAD, even if the Python script catches the exception.
     let run = scripted(200, Vec::new(), vec![])?;
     let origin = run.origin().expect("broker fixture").to_owned();
     let denied = run.call("python.eval", request_script(&origin, "try:\n    requests.head(base + '/index')\nexcept requests.RequestException:\n    pass\nprint('caught')"));

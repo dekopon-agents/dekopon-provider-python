@@ -29,7 +29,7 @@ impl ConversionError {
 
 struct Budget {
     nodes: usize,
-    /// Bytes of string copied so far: an oversized value is refused before it is copied whole.
+    // Bytes of string copied so far: an oversized value is refused before it is copied whole.
     text: usize,
     ancestors: HashSet<usize>,
 }

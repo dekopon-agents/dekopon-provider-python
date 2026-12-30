@@ -1,4 +1,3 @@
-//! Runs one script for the shell in `run_all`'s tests, because the shell gives each a process.
 dekopon_shell::script_allocator!();
 
 fn main() -> std::process::ExitCode {

@@ -1,15 +1,11 @@
-//! Factory-owned native exception classes preserve selection and payload layout despite guest writes.
 use rustpython_vm::{
     PyResult, VirtualMachine,
     builtins::{PyBaseExceptionRef, PyType, PyTypeRef},
     types::{PyTypeFlags, PyTypeSlots},
 };
 
-// Like RustPython's immutable native exceptions, ordinary class writes and bases/MRO changes are
-// rejected. This is not transitive immutability: RustPython's heap-type __annotations__ getter
-// exposes a mutable dictionary. Its entries do not select native classes or affect payload layout.
-// Like Context::genesis, the cache lives for the thread. Annotations can persist across native
-// interpreters. Production invocations use fresh Wasm instances.
+// A script can still change `__annotations__`, which RustPython leaves mutable; nothing here reads
+// it. The cache lives as long as the thread, as `Context::genesis` does.
 pub(crate) type ExceptionClass = std::cell::OnceCell<PyTypeRef>;
 
 pub(crate) fn immutable_exception_type(

@@ -1,4 +1,3 @@
-//! One constrained RustPython capability; the broker authorizes each invocation before the VM runs.
 mod capture;
 mod commands;
 mod entropy;
@@ -35,11 +34,8 @@ use crate::limits::{DIAGNOSTIC_BYTES, SCRIPT_BYTES, STDERR_BYTES, STDOUT_BYTES};
 
 pub(crate) const COMMAND_WORD: &str = "python";
 
-/// The Python command provider.
 pub struct PythonProvider;
-/// Execute one script in a fresh constrained interpreter.
 pub struct Eval;
-/// Separately authorized persistent SQL evaluation.
 pub struct SqliteEval;
 
 /// An exact, bounded script or an authorized request to read the script from stdin.
@@ -234,7 +230,7 @@ fn write_evaluation(evaluation: eval::Evaluation, out: &mut Stdout) -> Result<()
             &format!("[stdout truncated at {STDOUT_BYTES} bytes; {advice}]\n"),
         );
     }
-    // Only a redirect address can exceed the normal diagnostic limit. Never print part of it.
+    // Never print part of a redirect address.
     if ending.len() > STDERR_BYTES
         && let Some((status, _)) = ending.split_once(": the redirect to ")
     {
@@ -244,13 +240,11 @@ fn write_evaluation(evaluation: eval::Evaluation, out: &mut Stdout) -> Result<()
 
     let written = out.write_all(stdout.text.as_bytes());
     if let (Some(code), Ok(())) = (failure, &written) {
-        // The SDK writes a failure's message and a newline.
         if stderr.ends_with('\n') {
             stderr.pop();
         }
         return Err(PythonError::new(code, stderr));
     }
-    // Nor does it write one for a success, or once the reader of stdout has gone.
     #[cfg(target_arch = "wasm32")]
     dekopon_provider_sdk::export_bindings::dekopon::stdio::streams::write_stderr(&stderr);
     #[cfg(not(target_arch = "wasm32"))]
@@ -260,9 +254,6 @@ fn write_evaluation(evaluation: eval::Evaluation, out: &mut Stdout) -> Result<()
     written.map_err(write_error)
 }
 
-/// What the script wrote to standard error, then the message it exited with, then `ending` on lines
-/// of its own. The host cuts standard error at the same size, so when they do not all fit, what the
-/// script wrote gives way to the reason it failed.
 fn stderr_text(
     script: capture::Captured,
     message: &capture::Captured,
@@ -302,8 +293,8 @@ fn stderr_text(
     text
 }
 
-// Validation is deliberately independent of the storage handle: even an ungranted
-// storage host must see the input error before any durable-files import is called.
+// Check the script before opening storage, so that a broker without the grant still reports the
+// input error.
 fn read_script(
     mut input: EvalInput,
     pipe: Option<impl Read>,

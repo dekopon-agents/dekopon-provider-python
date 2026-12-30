@@ -1,4 +1,3 @@
-//! Pure CLI proposals: code is proposal data; a script from stdin is read after authorization.
 use crate::{COMMAND_WORD, Eval, EvalInput, PythonProvider, SqliteEval};
 use clap::{Parser, Subcommand};
 use dekopon_provider_sdk::provider::{Proposal, Usage};

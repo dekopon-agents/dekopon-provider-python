@@ -1,4 +1,3 @@
-//! Host deadline terminates adversarial Python work; one registry compile in this test binary.
 mod common;
 use common::{TestResult, component};
 use dekopon_provider_sdk_testkit::{BrokerHostLimits, Harness, HarnessError};
@@ -13,9 +12,8 @@ fn infinite_loop_and_backtracking_regex_cannot_outlive_host_deadline() -> TestRe
         max_timeout: Duration::from_millis(250),
         ..BrokerHostLimits::default()
     };
-    // Registry compilation is outside invocation fuel/deadline; warm it before wall timing. The
-    // registry cache is keyed by these limits, so the warm-up shares the 250 ms deadline, which
-    // interpreter init alone can exceed on a slow runner; only the compiled registry matters here.
+    // Compile before the clock starts. The cache is keyed by the limits, so this shares the 250 ms
+    // deadline, which a slow runner can miss; the module is compiled all the same.
     match Harness::<PythonProvider>::get(component()?)
         .host_limits(limits.clone())
         .call("python.eval", json!({"script":"pass"}))
@@ -34,7 +32,6 @@ fn infinite_loop_and_backtracking_regex_cannot_outlive_host_deadline() -> TestRe
             .host_limits(limits.clone())
             .call("python.eval", json!({"script":script}));
         if let Ok(ref output) = outcome {
-            // Some regex implementations short-circuit; a successful bounded answer is valid.
             assert!(
                 script.contains("import re"),
                 "infinite loop completed: {output:?}"

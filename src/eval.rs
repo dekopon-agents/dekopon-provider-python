@@ -20,9 +20,7 @@ use crate::{
 pub(crate) enum Completion {
     Done,
     SilentResult,
-    /// The script ended itself with this status.
     Exited(NonZeroU8),
-    /// The script ended itself with this text for standard error, which is status 1.
     ExitedSaying(capture::Captured),
 }
 
@@ -32,7 +30,8 @@ pub(crate) struct Evaluation {
 }
 
 struct Prepared {
-    // Drop before the interpreter. This restores the shared type for SQL setup.
+    // Declared first so that it drops before the interpreter, which restores the shared `type` for
+    // SQL setup.
     _closed: policy::ClosedIntrospection,
     interpreter: Interpreter,
 }
@@ -41,8 +40,8 @@ thread_local! {
     static SNAPSHOT: Cell<Option<Result<Prepared, PythonError>>> = const { Cell::new(None) };
 }
 
-// Wizer runs this once, before any invocation handles exist. Each component
-// instance gets its own copy, including any initialization diagnostic.
+// Wizer runs this at build time, before any invocation handle exists, and every instance starts
+// from a copy.
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 #[unsafe(export_name = "wizer-initialize")]
 extern "C" fn initialize() {
@@ -122,7 +121,6 @@ fn interpreter_with_sql(sql: bool) -> Result<Interpreter, PythonError> {
         crate::requests::requests_module::module_def(&builder.ctx),
         crate::subshell::subshell_module::module_def(&builder.ctx),
     ]);
-    // The init hook cannot return an error. Require it to finish before entering guest code.
     let initialized = Rc::new(Cell::new(None));
     let ready = initialized.clone();
     let interpreter = builder
@@ -136,7 +134,7 @@ fn interpreter_with_sql(sql: bool) -> Result<Interpreter, PythonError> {
     Ok(interpreter)
 }
 
-// Resolve time through our frozen UTC facade, never the ambient native module.
+// Without this a script could reach RustPython's own clock instead of the broker's.
 fn disable_native_time(state: &mut PyRc<PyGlobalState>) -> Result<(), PythonError> {
     let state = PyRc::get_mut(state).ok_or_else(|| {
         diagnostic(
@@ -185,8 +183,6 @@ fn execute(script: &str, vm: &VirtualMachine) -> Result<Completion, PythonError>
     }
 }
 
-/// How CPython ends on a `SystemExit`: an integer cut to a byte is the status, no code or `None` is
-/// success (`None` here), and anything else is written to standard error with status 1.
 fn exit(exit: &PyBaseExceptionRef, vm: &VirtualMachine) -> PyResult<Option<Completion>> {
     let args = exit.args();
     let text = match args.as_slice() {
@@ -201,7 +197,6 @@ fn exit(exit: &PyBaseExceptionRef, vm: &VirtualMachine) -> PyResult<Option<Compl
         }
         _ => args.as_object().repr(vm),
     };
-    // As CPython does, a value that cannot be shown still exits 1, and says nothing.
     let Ok(text) = text else {
         return Ok(Some(Completion::Exited(NonZeroU8::MIN)));
     };
@@ -209,7 +204,7 @@ fn exit(exit: &PyBaseExceptionRef, vm: &VirtualMachine) -> PyResult<Option<Compl
 }
 
 fn python_error(exception: PyBaseExceptionRef, vm: &VirtualMachine) -> PythonError {
-    // Keep the original safe extraction: never invoke a guest formatting hook.
+    // Never call a script's own formatting hook here.
     let args = exception.args();
     let class = exception.class();
     let name = class.name();

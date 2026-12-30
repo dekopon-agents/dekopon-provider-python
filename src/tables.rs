@@ -1,4 +1,3 @@
-//! Query-only in-memory SQL. Each call owns its batches, session and bounded projection.
 use std::sync::Arc;
 
 use datafusion::{
@@ -97,8 +96,7 @@ fn run(sql: &str, tables: &Value) -> Result<Value, String> {
             ctx.register_batch(name, record_batch(rows)?)
                 .map_err(bounded_error)?;
         }
-        // This plan verifier rejects DDL/DML and statement commands even inside a query wrapper.
-        // Only the just-registered in-memory tables are present in this fresh session.
+        // This also refuses DDL, DML and statements inside a query.
         let frame = ctx
             .sql_with_options(
                 sql,

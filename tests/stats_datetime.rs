@@ -1,4 +1,3 @@
-//! Behaviour and public inventory observed through the built component, never Native read counts.
 mod common;
 use common::{TestResult, component};
 use dekopon_provider_sdk_testkit::Harness;
@@ -40,7 +39,6 @@ fn failed_entropy_import_stops_the_script() -> wasmtime::Result<()> {
         component::{Component, Linker, Resource, ResourceType},
     };
 
-    // The testkit has no entropy override. Supply just the streams a silent script needs.
     let engine = Engine::default();
     let component = Component::from_file(&engine, component().unwrap())?;
     let mut linker = Linker::new(&engine);
@@ -117,7 +115,7 @@ print(json.dumps(names))
     for name in names["time"].as_array().unwrap() {
         let name = name.as_str().unwrap();
         let access = match name {
-            "time" | "monotonic" => continue, // Existing facade, not additions.
+            "time" | "monotonic" => continue,
             "gmtime" | "localtime" => "clock read only when seconds is omitted or None",
             "strftime" => "clock read only when tuple is omitted or None",
             "struct_time" => "no clock read",

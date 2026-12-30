@@ -1,5 +1,3 @@
-//! Child Dekopon shell scripts. Only the broker-granted spawn import runs them, under this
-//! invocation's person, agent and budget.
 use rustpython_vm::{
     PyPayload, PyResult, VirtualMachine,
     builtins::{PyBaseExceptionRef, PyTypeRef},
@@ -16,14 +14,12 @@ use crate::limits::{SCRIPT_BYTES, STDERR_BYTES, STDOUT_BYTES};
 
 mod side_by_side;
 
-/// A child script's end, with its stdout as raw bytes.
 struct Child {
     status: u8,
     stdout: Vec<u8>,
     stderr: String,
 }
 
-/// Why there is no answer from a child script.
 #[derive(Debug)]
 enum SpawnFailure {
     NotGranted,
@@ -38,7 +34,6 @@ impl From<TryReserveError> for SpawnFailure {
     }
 }
 
-/// What a script did, as text.
 #[derive(Debug)]
 struct Answer {
     status: u8,
@@ -63,8 +58,6 @@ impl Answer {
         })
     }
 
-    /// Drops at least `bytes` from the end of a longer stdout, all of a shorter one, and returns
-    /// how many went.
     fn cut(&mut self, bytes: usize) -> usize {
         let before = self.stdout.len();
         let kept = self
@@ -109,12 +102,11 @@ const REPLACED: &str = "output was not UTF-8; some bytes were replaced";
 struct BoundedText {
     text: String,
     truncated: bool,
-    /// `text` has a U+FFFD that stands for bytes that were not UTF-8.
     replaced: bool,
 }
 
-/// `raw` as text with U+FFFD for what is not UTF-8, cut at a character's edge. The text is sized
-/// before it is made: replacements can triple a few megabytes.
+// Measured before it is made, because replacing bytes that are not UTF-8 can triple a few
+// megabytes.
 fn bounded_utf8(raw: &[u8], limit: usize) -> Result<BoundedText, TryReserveError> {
     let pieces = || {
         raw.utf8_chunks().flat_map(|chunk| {
@@ -145,7 +137,6 @@ fn bounded_utf8(raw: &[u8], limit: usize) -> Result<BoundedText, TryReserveError
     })
 }
 
-/// A child's stderr, and a last line when its stdout is not what the child wrote.
 fn child_stderr(raw: &str, replaced: bool) -> Result<String, TryReserveError> {
     if !replaced {
         return Ok(bounded_utf8(raw.as_bytes(), STDERR_BYTES)?.text);
@@ -311,7 +302,6 @@ pub(crate) mod subshell_module {
     }
 }
 
-/// Runs one child to its end and keeps `limit` bytes of its stdout, and one more if there was more.
 fn spawn(script: &str, stdin: ChildStdin, limit: usize) -> Result<Child, SpawnFailure> {
     INVOCATION_SPAWN.with(|slot| {
         let handle = slot.borrow();
@@ -349,16 +339,12 @@ mod tests {
             (b"abcde", 4, "abcd", true, false),
             ("ab€".as_bytes(), 5, "ab€", false, false),
             ("ab€".as_bytes(), 4, "ab", true, false),
-            // Nothing follows the cut, though the last character would fit.
             (b"ab\xe2\x82\xac\xffc", 4, "ab", true, false),
-            // Each byte that is not UTF-8 becomes three.
             (b"\xffab", 5, "\u{fffd}ab", false, true),
             (b"\xff\xff", 6, "\u{fffd}\u{fffd}", false, true),
             (b"\xff\xffa", 5, "\u{fffd}", true, true),
-            // What was read ends inside a character, which is a cut and not a replacement.
             (b"abc\xe2\x82", 4, "abc", true, false),
             (b"ab\xf0\x9f\xa6", 4, "ab", true, false),
-            // The child wrote this U+FFFD itself.
             ("\u{fffd}a".as_bytes(), 4, "\u{fffd}a", false, false),
         ] {
             assert_eq!(
