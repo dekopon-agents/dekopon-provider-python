@@ -41,7 +41,9 @@ before the plugin.
    ```yaml
      python:
        capabilities:
-         python.eval: {constraints: {timeoutMs: 30000}}
+         python.eval:
+           constraints:
+             timeoutMs: 30000
    ```
 
 3. Add this to `policies.cedar`. It lets `alice` run scripts through the agent `starter`.
@@ -68,15 +70,15 @@ before the plugin.
 
 ## Let it fetch
 
-Add `http` to `python.eval`'s `constraints`, with the hosts scripts may read:
+In `broker.yaml`, paste this directly below `timeoutMs: 30000` under `python.eval`.
 
 ```yaml
-http:
-  allowedHosts: [crates.io]
-  allowedMethods: [GET, HEAD]
-  maxRequests: 5
-  maxRequestBytes: 16384
-  maxResponseBytes: 1048576
+          http:
+            allowedHosts: [crates.io]
+            allowedMethods: [GET, HEAD]
+            maxRequests: 5
+            maxRequestBytes: 16384
+            maxResponseBytes: 1048576
 ```
 
 Don't bind a login to it: a script picks its own addresses on those hosts, and can print whatever comes back.
